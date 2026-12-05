@@ -73,10 +73,35 @@ final class SystemMonitor {
     private var previousNetwork: NetworkCounters?
     private var previousDisk: DiskCounters?
 
-    private let processorTemperatureKeys = [
+    // Fallback when the SMC key list cannot be read: Intel package keys and
+    // the M4 Pro core keys this app was first tuned on.
+    private let fallbackProcessorTemperatureKeys = [
         "TCMX", "TC0P", "TC0E",
         "TpxB", "Tpx9", "TpxC", "Tp2R", "Tp2G", "Te06", "Te05", "Te0S"
     ]
+
+    // Apple renames its CPU sensors with every chip generation, so the keys are
+    // discovered at runtime: Tp (performance cores), Te (efficiency cores) and
+    // Tf (M3-era cores), plus the Intel keys above.
+    private lazy var processorTemperatureKeys: [String] = {
+        let maxKeys: Int32 = 512
+        var buffer = [CChar](repeating: 0, count: Int(maxKeys) * 4)
+        let count = Int(ResourceBarSMCTemperatureKeys("TpTeTf", &buffer, maxKeys))
+        guard count > 0 else {
+            return fallbackProcessorTemperatureKeys
+        }
+
+        let discovered = (0..<count).map { index in
+            String(decoding: buffer[(index * 4)..<(index * 4 + 4)].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        }
+        return Array(Set(discovered + fallbackProcessorTemperatureKeys)).sorted()
+    }()
+
+    // Some keys report a fixed placeholder (for example 40.0 on M4 Pro) instead
+    // of a live reading. A key counts as live once its value has changed.
+    private var firstTemperatureReadings: [String: Double] = [:]
+    private var liveTemperatureKeys: Set<String> = []
+    private var temperatureSampleCount = 0
 
     func cpuUsage() -> Double {
         guard let current = readCPUSample() else {
@@ -152,15 +177,33 @@ final class SystemMonitor {
     }
 
     func processorTemperatureSnapshot() -> ProcessorTemperatureSnapshot {
-        var temperatures: [Double] = []
+        var readings: [String: Double] = [:]
 
         for key in processorTemperatureKeys {
             let celsius = key.withCString { ResourceBarSMCTemperature($0) }
-            if celsius > 0, celsius < 125 {
-                temperatures.append(celsius)
+            guard celsius > 0, celsius < 125 else {
+                continue
+            }
+
+            readings[key] = celsius
+            if let first = firstTemperatureReadings[key] {
+                if first != celsius {
+                    liveTemperatureKeys.insert(key)
+                }
+            } else {
+                firstTemperatureReadings[key] = celsius
             }
         }
 
+        // After a warm-up, stop polling keys that never changed, to keep each
+        // refresh cheap.
+        temperatureSampleCount += 1
+        if temperatureSampleCount == 20, !liveTemperatureKeys.isEmpty {
+            processorTemperatureKeys = processorTemperatureKeys.filter { liveTemperatureKeys.contains($0) }
+        }
+
+        let liveReadings = readings.filter { liveTemperatureKeys.contains($0.key) }
+        let temperatures = liveReadings.isEmpty ? Array(readings.values) : Array(liveReadings.values)
         return ProcessorTemperatureSnapshot(celsius: temperatures.max(), sensorCount: temperatures.count)
     }
 

@@ -45,9 +45,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.1.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -72,7 +72,7 @@ pkgbuild \
     --component "$APP_DIR" \
     --install-location "/Applications" \
     --identifier "local.resourcebar.monitor.pkg" \
-    --version "0.1.0" \
+    --version "0.1.1" \
     "$PKG_PATH"
 
 echo "Built $APP_DIR"

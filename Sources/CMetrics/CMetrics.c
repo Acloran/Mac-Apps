@@ -8,6 +8,7 @@
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -168,6 +169,66 @@ double ResourceBarSMCTemperature(const char *smcKey) {
     }
 
     return -273.15;
+}
+
+int32_t ResourceBarSMCTemperatureKeys(const char *prefixes, char *keys, int32_t maxKeys) {
+    if (prefixes == 0 || keys == 0 || maxKeys <= 0) {
+        return 0;
+    }
+
+    SMCKeyData countValue = {0};
+    if (!ResourceBarReadSMCKey("#KEY", &countValue)) {
+        return 0;
+    }
+
+    uint32_t keyCount = ((uint32_t)countValue.bytes[0] << 24) | ((uint32_t)countValue.bytes[1] << 16)
+        | ((uint32_t)countValue.bytes[2] << 8) | (uint32_t)countValue.bytes[3];
+    size_t prefixLength = strlen(prefixes);
+    uint32_t floatType = ResourceBarSMCKey("flt ");
+    uint32_t sp78Type = ResourceBarSMCKey("sp78");
+    int32_t found = 0;
+
+    for (uint32_t index = 0; index < keyCount && found < maxKeys; index++) {
+        SMCKeyData input = {0};
+        SMCKeyData output = {0};
+        input.data8 = 8;
+        input.data32 = index;
+
+        if (ResourceBarSMCCall(&input, &output) != KERN_SUCCESS || output.result != 0) {
+            continue;
+        }
+
+        char name[5] = {
+            (char)(output.key >> 24), (char)(output.key >> 16), (char)(output.key >> 8), (char)output.key, 0
+        };
+
+        int matches = 0;
+        for (size_t offset = 0; offset + 1 < prefixLength; offset += 2) {
+            if (name[0] == prefixes[offset] && name[1] == prefixes[offset + 1]) {
+                matches = 1;
+                break;
+            }
+        }
+        if (!matches) {
+            continue;
+        }
+
+        SMCKeyData info = {0};
+        input = (SMCKeyData){0};
+        input.key = output.key;
+        input.data8 = 9;
+        if (ResourceBarSMCCall(&input, &info) != KERN_SUCCESS || info.result != 0) {
+            continue;
+        }
+        if (info.keyInfo.dataType != floatType && info.keyInfo.dataType != sp78Type) {
+            continue;
+        }
+
+        __builtin_memcpy(keys + found * 4, name, 4);
+        found++;
+    }
+
+    return found;
 }
 
 int32_t ResourceBarFanCount(void) {
