@@ -9,7 +9,7 @@ enum AppSort: String, CaseIterable {
 /// What the panel shows. Only updated while the panel is open. Main thread only.
 final class PanelModel: ObservableObject {
     @Published var snapshot = MetricsSnapshot()
-    @Published var points: [HistoryPoint] = []
+    @Published var history = MetricsHistory()
     /// Nil until the first measurement is ready.
     @Published var apps: [AppUsage]?
     @Published var appSort = AppSort.cpu
@@ -20,6 +20,7 @@ final class PanelModel: ObservableObject {
 
     var showSettings: (NSView) -> Void = { _ in }
     var setDisplayMode: (DisplayMode) -> Void = { _ in }
+    var setHistoryLength: (HistoryLength) -> Void = { _ in }
     var setRefreshPreset: (RefreshPreset) -> Void = { _ in }
     var setOpensAtLogin: (Bool) -> Void = { _ in }
     var openActivityMonitor: () -> Void = {}

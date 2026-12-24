@@ -63,6 +63,7 @@ enum RefreshPreset: String, CaseIterable {
 final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static let refreshPresetKey = "refreshPreset"
     private static let displayModeKey = "displayMode"
+    private static let historyLengthKey = "historyMinutes"
 
     private let sampler = MetricsSampler()
     private let log = Logger(subsystem: "local.resourcebar.monitor", category: "panel")
@@ -128,7 +129,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         model.snapshot = snapshot
-        model.points = history.points
+        model.history = history
         if now - lastAppSample >= refreshPreset.sensorInterval - refreshPreset.liveInterval / 2 {
             updateApps()
         }
@@ -198,10 +199,13 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.animates = false
         popover.delegate = self
 
+        history.length = HistoryLength(rawValue: UserDefaults.standard.integer(forKey: Self.historyLengthKey)) ?? .tenMinutes
+        model.history = history
         model.displayMode = displayMode
         model.refreshPreset = refreshPreset
         model.showSettings = { [weak self] in self?.settingsMenu.show(from: $0) }
         model.setDisplayMode = { [weak self] in self?.setDisplayMode($0) }
+        model.setHistoryLength = { [weak self] in self?.setHistoryLength($0) }
         model.setRefreshPreset = { [weak self] in self?.setRefreshPreset($0) }
         model.setOpensAtLogin = { [weak self] in self?.setOpensAtLogin($0) }
         model.openActivityMonitor = { [weak self] in
@@ -227,7 +231,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         model.snapshot = snapshot
-        model.points = history.points
+        model.history = history
         model.apps = nil
         model.errorMessage = nil
         // The setting can also change in System Settings.
@@ -253,13 +257,17 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Set up once and kept, because macOS leaks a little each time a global
+    /// monitor is removed. The monitors do nothing while the panel is closed.
     private func watchForPanelDismissal() {
-        stopWatchingForPanelDismissal()
+        guard panelEventMonitors.isEmpty else {
+            return
+        }
 
         // Clicks in other apps. A click on the menu bar item also counts as one
         // on some macOS versions, but that is left to togglePanel.
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            guard let self, !self.isMouseOverStatusItem else {
+            guard let self, self.popover.isShown, !self.isMouseOverStatusItem else {
                 return
             }
             self.closePanelUnlessInUse(because: "click in another app")
@@ -269,19 +277,14 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let escapeKey: UInt16 = 53
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            guard event.keyCode == escapeKey else {
+            guard event.keyCode == escapeKey, let self, self.popover.isShown else {
                 return event
             }
-            self?.popover.performClose(nil)
+            self.popover.performClose(nil)
             return nil
         }) {
             panelEventMonitors.append(monitor)
         }
-    }
-
-    private func stopWatchingForPanelDismissal() {
-        panelEventMonitors.forEach(NSEvent.removeMonitor)
-        panelEventMonitors = []
     }
 
     private var isMouseOverStatusItem: Bool {
@@ -308,7 +311,6 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        stopWatchingForPanelDismissal()
         popover.contentViewController = nil
         model.apps = nil
         sampler.resetApps()
@@ -328,6 +330,13 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         UserDefaults.standard.set(preset.rawValue, forKey: Self.refreshPresetKey)
         restartTimer()
         updateMetrics(force: true)
+    }
+
+    /// A shorter length drops older readings now. A longer one fills up over time.
+    private func setHistoryLength(_ length: HistoryLength) {
+        history.length = length
+        model.history = history
+        UserDefaults.standard.set(length.rawValue, forKey: Self.historyLengthKey)
     }
 
     private func setDisplayMode(_ mode: DisplayMode) {

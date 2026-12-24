@@ -40,7 +40,7 @@ struct PanelView: View {
         MetricCard(
             title: "CPU",
             symbol: "cpu",
-            points: model.points,
+            history: model.history,
             series: [ChartSeries(name: "CPU", color: MetricColor.cpu, value: \.cpu, level: MetricLevel.cpu) { MetricFormatter.percent($0) }],
             scale: ChartScale(minimumSpan: 0.05),
             caption: "\(ProcessInfo.processInfo.activeProcessorCount) cores",
@@ -54,7 +54,7 @@ struct PanelView: View {
         return MetricCard(
             title: "Memory",
             symbol: "memorychip",
-            points: model.points,
+            history: model.history,
             series: [ChartSeries(name: "Memory pressure", color: MetricColor.memory, value: \.memory, level: MetricLevel.memory) { MetricFormatter.percent($0) }],
             scale: ChartScale(minimumSpan: 0.05),
             caption: "Pressure · \(100 - memory.pressurePercent)% available",
@@ -69,7 +69,7 @@ struct PanelView: View {
         return MetricCard(
             title: "Battery \(battery.chargePercent.map { "\($0)%" } ?? "")",
             symbol: battery.isOnAC ? "battery.100.bolt" : "battery.75",
-            points: model.points,
+            history: model.history,
             series: [ChartSeries(name: "Battery power", color: MetricColor.battery, value: \.drainWatts) {
                 MetricFormatter.watts(abs($0)) + ($0 < -0.25 ? " in" : $0 > 0.25 ? " out" : "")
             }],
@@ -91,7 +91,7 @@ struct PanelView: View {
         return MetricCard(
             title: "Temperature",
             symbol: "thermometer.medium",
-            points: model.points,
+            history: model.history,
             series: [ChartSeries(name: "CPU temperature", color: MetricColor.temperature, value: \.temperature, level: MetricLevel.temperature) { PanelText.temperature($0) }],
             scale: ChartScale(minimumSpan: 5),
             caption: PanelText.cooling(battery: model.snapshot.battery, fan: model.snapshot.fan),
@@ -104,7 +104,7 @@ struct PanelView: View {
         MetricCard(
             title: "Network",
             symbol: "network",
-            points: model.points,
+            history: model.history,
             series: [
                 ChartSeries(name: "Down", color: MetricColor.download, value: \.download, format: PanelText.rate),
                 ChartSeries(name: "Up", color: MetricColor.upload, value: \.upload, format: PanelText.rate)
@@ -117,7 +117,7 @@ struct PanelView: View {
         MetricCard(
             title: "SSD",
             symbol: "internaldrive",
-            points: model.points,
+            history: model.history,
             series: [
                 ChartSeries(name: "Read", color: MetricColor.diskRead, value: \.diskRead, format: PanelText.rate),
                 ChartSeries(name: "Write", color: MetricColor.diskWrite, value: \.diskWrite, format: PanelText.rate)
@@ -188,7 +188,7 @@ struct ChartScale {
 private struct MetricCard: View {
     let title: String
     let symbol: String
-    let points: [HistoryPoint]
+    let history: MetricsHistory
     let series: [ChartSeries]
     let scale: ChartScale
     var caption = ""
@@ -196,6 +196,8 @@ private struct MetricCard: View {
     var extentText: ((Double, Double) -> String)?
 
     @State private var hoveredTime: TimeInterval?
+
+    private var points: [HistoryPoint] { history.points }
 
     private var hoveredPoint: HistoryPoint? {
         guard let hoveredTime else {
@@ -217,7 +219,7 @@ private struct MetricCard: View {
                     Text(age(of: hovered))
                 } else if let extent {
                     // The graph has no axis, so this gives its scale.
-                    Text(extent).monospacedDigit().help("Lowest and highest in the last 10 minutes")
+                    Text(extent).monospacedDigit().help("Lowest and highest in this graph")
                 }
             }
             .font(.caption)
@@ -227,7 +229,7 @@ private struct MetricCard: View {
             readings(at: hovered)
                 .frame(height: 38, alignment: .topLeading)
 
-            HistoryChart(points: points, series: series, scale: scale, hoveredTime: $hoveredTime, hoveredPoint: hovered)
+            HistoryChart(history: history, series: series, scale: scale, hoveredTime: $hoveredTime, hoveredPoint: hovered)
                 .frame(height: 32)
         }
         .padding(10)
@@ -311,11 +313,13 @@ private struct MetricCard: View {
 }
 
 private struct HistoryChart: View {
-    let points: [HistoryPoint]
+    let history: MetricsHistory
     let series: [ChartSeries]
     let scale: ChartScale
     @Binding var hoveredTime: TimeInterval?
     let hoveredPoint: HistoryPoint?
+
+    private var points: [HistoryPoint] { history.points }
 
     var body: some View {
         GeometryReader { geometry in
@@ -328,13 +332,38 @@ private struct HistoryChart: View {
                 case .active(let location):
                     let end = points.last?.time ?? 0
                     let fraction = location.x / max(1, geometry.size.width)
-                    hoveredTime = end - MetricsHistory.visibleSpan(of: points) * (1 - fraction)
+                    hoveredTime = end - history.visibleSpan * (1 - fraction)
                 case .ended:
                     hoveredTime = nil
                 }
             }
         }
         .accessibilityHidden(true)
+    }
+
+    /// Keeps the highest and lowest point of each half-point column. An hour of
+    /// readings has far more points than the graph has pixels, and this keeps
+    /// every spike visible without drawing them all.
+    static func thinned(_ positions: [CGPoint]) -> [CGPoint] {
+        var result: [CGPoint] = []
+        var index = 0
+        while index < positions.count {
+            let column = (positions[index].x * 2).rounded(.down)
+            var low = index
+            var high = index
+            var next = index + 1
+            while next < positions.count, (positions[next].x * 2).rounded(.down) == column {
+                if positions[next].y < positions[low].y { low = next }
+                if positions[next].y > positions[high].y { high = next }
+                next += 1
+            }
+            // First and last keep the line joined to its neighbors and its ends.
+            for kept in Set([index, low, high, next - 1]).sorted() {
+                result.append(positions[kept])
+            }
+            index = next
+        }
+        return result
     }
 
     private func draw(in context: GraphicsContext, size: CGSize) {
@@ -344,7 +373,7 @@ private struct HistoryChart: View {
 
         let bounds = scale.range(for: points.flatMap { point in series.compactMap { $0.value(point) } })
         let inset: CGFloat = 2
-        let span = MetricsHistory.visibleSpan(of: points)
+        let span = history.visibleSpan
         func position(_ point: HistoryPoint, _ value: Double) -> CGPoint {
             let x = size.width * (1 - (end - point.time) / span)
             let clamped = min(max(value, bounds.lowerBound), bounds.upperBound)
@@ -361,7 +390,7 @@ private struct HistoryChart: View {
         context.stroke(axis, with: .color(.primary.opacity(0.15)), lineWidth: 1)
 
         for (index, item) in series.enumerated() {
-            let positions = points.compactMap { point in item.value(point).map { position(point, $0) } }
+            let positions = Self.thinned(points.compactMap { point in item.value(point).map { position(point, $0) } })
             guard let first = positions.first, let last = positions.last else {
                 continue
             }

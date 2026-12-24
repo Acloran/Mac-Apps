@@ -67,6 +67,12 @@ final class SettingsMenu: NSObject {
         }
         menu.addItem(withTitle: "Refresh Speed", action: nil, keyEquivalent: "").submenu = speed
 
+        let history = NSMenu()
+        for length in HistoryLength.allCases {
+            history.addItem(item(length.title, #selector(chooseHistoryLength), value: length.rawValue, isOn: length == model.history.length))
+        }
+        menu.addItem(withTitle: "Graph History", action: nil, keyEquivalent: "").submenu = history
+
         menu.addItem(item("Open at Login", #selector(toggleOpensAtLogin), isOn: model.opensAtLogin))
         menu.addItem(.separator())
         menu.addItem(item("Quit ResourceBar", #selector(quit)))
@@ -80,7 +86,7 @@ final class SettingsMenu: NSObject {
         isOpen = false
     }
 
-    private func item(_ title: String, _ action: Selector, value: String? = nil, isOn: Bool = false) -> NSMenuItem {
+    private func item(_ title: String, _ action: Selector, value: Any? = nil, isOn: Bool = false) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
         item.representedObject = value
@@ -97,6 +103,12 @@ final class SettingsMenu: NSObject {
     @objc private func chooseRefreshPreset(_ sender: NSMenuItem) {
         if let preset = (sender.representedObject as? String).flatMap(RefreshPreset.init) {
             model.setRefreshPreset(preset)
+        }
+    }
+
+    @objc private func chooseHistoryLength(_ sender: NSMenuItem) {
+        if let length = (sender.representedObject as? Int).flatMap(HistoryLength.init) {
+            model.setHistoryLength(length)
         }
     }
 

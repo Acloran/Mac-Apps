@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="ResourceBar"
-# Held here until there is a real release. The installer replaces any installed
-# copy whatever its version, so test builds can share a number.
+# Held here until there is a real release. Installer replaces the same or an older
+# version, and skips the app when a newer one is installed.
 VERSION="0.2.0"
 BUILD_NUMBER="3"
 BUILD_DIR="$ROOT_DIR/Build"
@@ -79,9 +79,8 @@ ditto --norsrc --noextattr "$APP_DIR" "$PKG_WORK_DIR/root/$APP_NAME.app"
 
 COMPONENTS="$PKG_WORK_DIR/components.plist"
 pkgbuild --analyze --root "$PKG_WORK_DIR/root" "$COMPONENTS" >/dev/null
-# Without these, Installer skips an app that is not newer than the installed one,
-# or updates a copy it finds somewhere other than /Applications.
-plutil -replace 0.BundleIsVersionChecked -bool NO "$COMPONENTS"
+plutil -replace 0.BundleIsVersionChecked -bool YES "$COMPONENTS"
+# Always install to /Applications, not over a copy found somewhere else.
 plutil -replace 0.BundleIsRelocatable -bool NO "$COMPONENTS"
 
 pkgbuild \

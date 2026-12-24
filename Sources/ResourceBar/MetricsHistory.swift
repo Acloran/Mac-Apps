@@ -25,25 +25,50 @@ struct HistoryPoint {
     }
 }
 
-/// The last ten minutes of readings, kept in memory only.
-struct MetricsHistory {
-    static let span: TimeInterval = 600
+/// How far back the graphs go.
+enum HistoryLength: Int, CaseIterable {
+    case fiveMinutes = 5
+    case tenMinutes = 10
+    case thirtyMinutes = 30
+    case oneHour = 60
 
-    /// The time the graphs cover: as much as there is, so they fill the card soon
-    /// after launch, up to ten minutes.
-    static func visibleSpan(of points: [HistoryPoint]) -> TimeInterval {
-        guard let first = points.first, let last = points.last else {
-            return span
-        }
-        return min(max(last.time - first.time, 30), span)
+    var title: String {
+        self == .oneHour ? "1 Hour" : "\(rawValue) Minutes"
+    }
+
+    var seconds: TimeInterval {
+        TimeInterval(rawValue * 60)
+    }
+}
+
+/// Recent readings, kept in memory only.
+struct MetricsHistory {
+    var length = HistoryLength.tenMinutes {
+        didSet { trim() }
     }
 
     private(set) var points: [HistoryPoint] = []
 
+    /// The time the graphs cover: as much as there is, so they fill the card soon
+    /// after launch, up to the chosen length.
+    var visibleSpan: TimeInterval {
+        guard let first = points.first, let last = points.last else {
+            return length.seconds
+        }
+        return min(max(last.time - first.time, 30), length.seconds)
+    }
+
     mutating func add(_ snapshot: MetricsSnapshot, at time: TimeInterval) {
         points.append(HistoryPoint(snapshot, time: time))
+        trim()
+    }
+
+    private mutating func trim() {
+        guard let end = points.last?.time else {
+            return
+        }
         // Keep one point past the edge, so lines reach the left side.
-        if let firstVisible = points.firstIndex(where: { $0.time >= time - Self.span }), firstVisible > 1 {
+        if let firstVisible = points.firstIndex(where: { $0.time >= end - length.seconds }), firstVisible > 1 {
             points.removeFirst(firstVisible - 1)
         }
     }
