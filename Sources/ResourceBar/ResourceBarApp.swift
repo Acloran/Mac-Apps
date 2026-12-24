@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.ps
+import os
 import SwiftUI
 
 enum RefreshPreset: String, CaseIterable {
@@ -64,6 +65,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static let displayModeKey = "displayMode"
 
     private let sampler = MetricsSampler()
+    private let log = Logger(subsystem: "local.resourcebar.monitor", category: "panel")
     private let model = PanelModel()
     private let popover = NSPopover()
     private lazy var settingsMenu = SettingsMenu(model: model)
@@ -260,7 +262,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self, !self.isMouseOverStatusItem else {
                 return
             }
-            self.popover.performClose(nil)
+            self.closePanelUnlessInUse(because: "click in another app")
         }) {
             panelEventMonitors.append(monitor)
         }
@@ -289,8 +291,20 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Switching to another app closes the panel, except right after opening.
     func applicationDidResignActive(_ notification: Notification) {
         if popover.isShown, ProcessInfo.processInfo.systemUptime - panelOpenedAt > 0.5 {
-            popover.performClose(nil)
+            closePanelUnlessInUse(because: "app lost focus")
         }
+    }
+
+    /// macOS can report a click on the panel itself as a click elsewhere, or take
+    /// focus away because of it. Neither may close the panel under the pointer.
+    func closePanelUnlessInUse(because reason: String, pointer: NSPoint = NSEvent.mouseLocation) {
+        let isOverPanel = popover.contentViewController?.view.window?.frame.contains(pointer) ?? false
+        guard !isOverPanel, !settingsMenu.isOpen else {
+            log.notice("Kept panel open: \(reason, privacy: .public)")
+            return
+        }
+        log.notice("Closed panel: \(reason, privacy: .public)")
+        popover.performClose(nil)
     }
 
     func popoverDidClose(_ notification: Notification) {

@@ -29,6 +29,15 @@ struct HistoryPoint {
 struct MetricsHistory {
     static let span: TimeInterval = 600
 
+    /// The time the graphs cover: as much as there is, so they fill the card soon
+    /// after launch, up to ten minutes.
+    static func visibleSpan(of points: [HistoryPoint]) -> TimeInterval {
+        guard let first = points.first, let last = points.last else {
+            return span
+        }
+        return min(max(last.time - first.time, 30), span)
+    }
+
     private(set) var points: [HistoryPoint] = []
 
     mutating func add(_ snapshot: MetricsSnapshot, at time: TimeInterval) {

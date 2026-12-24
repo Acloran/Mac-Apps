@@ -2,6 +2,7 @@ import AppKit
 
 enum AppSort: String, CaseIterable {
     case cpu = "CPU"
+    case energy = "Energy"
     case memory = "Memory"
 }
 
@@ -30,6 +31,8 @@ final class PanelModel: ObservableObject {
                 switch appSort {
                 case .cpu:
                     return ($0.cpuPercent, $0.memoryBytes) > ($1.cpuPercent, $1.memoryBytes)
+                case .energy:
+                    return ($0.watts ?? 0, $0.cpuPercent) > ($1.watts ?? 0, $1.cpuPercent)
                 case .memory:
                     return $0.memoryBytes > $1.memoryBytes
                 }

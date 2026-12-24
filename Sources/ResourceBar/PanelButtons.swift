@@ -46,6 +46,7 @@ struct PanelButton: NSViewRepresentable {
 /// The settings menu, built fresh each time it opens.
 final class SettingsMenu: NSObject {
     private let model: PanelModel
+    private(set) var isOpen = false
 
     init(model: PanelModel) {
         self.model = model
@@ -74,7 +75,9 @@ final class SettingsMenu: NSObject {
 
     func show(from view: NSView) {
         let below = NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY + 4 : -4)
+        isOpen = true
         makeMenu().popUp(positioning: nil, at: below, in: view)
+        isOpen = false
     }
 
     private func item(_ title: String, _ action: Selector, value: String? = nil, isOn: Bool = false) -> NSMenuItem {

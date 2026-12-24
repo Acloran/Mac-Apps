@@ -8,6 +8,8 @@ struct AppUsage: Identifiable {
     /// Percent of one core, as in Activity Monitor, so it can exceed 100.
     let cpuPercent: Double
     let memoryBytes: UInt64
+    /// Average CPU power. Nil on Macs that do not report energy per process.
+    let watts: Double?
 
     var id: String { path }
 }
@@ -18,7 +20,14 @@ final class ProcessMonitor {
     private struct Previous {
         let startTime: UInt64
         let cpuTime: UInt64
+        let energy: UInt64
     }
+
+    private static let secondsPerTick: Double = {
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        return Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
+    }()
 
     private var previous: [pid_t: Previous] = [:]
     private var previousTime: UInt64?
@@ -38,7 +47,7 @@ final class ProcessMonitor {
         let now = mach_absolute_time()
         var current: [pid_t: Previous] = [:]
         var currentPaths: [pid_t: (startTime: UInt64, path: String)] = [:]
-        var totals: [String: (cpu: UInt64, memory: UInt64)] = [:]
+        var totals: [String: (cpu: UInt64, memory: UInt64, energy: UInt64)] = [:]
 
         for pid in allProcessIDs() {
             guard let usage = resourceUsage(of: pid) else {
@@ -47,7 +56,7 @@ final class ProcessMonitor {
 
             let startTime = usage.ri_proc_start_abstime
             let cpuTime = usage.ri_user_time + usage.ri_system_time
-            current[pid] = Previous(startTime: startTime, cpuTime: cpuTime)
+            current[pid] = Previous(startTime: startTime, cpuTime: cpuTime, energy: usage.ri_energy_nj)
 
             let path: String
             if let known = paths[pid], known.startTime == startTime {
@@ -61,12 +70,14 @@ final class ProcessMonitor {
 
             // Process IDs are reused, so the start time has to match too.
             var cpuDelta: UInt64 = 0
+            var energyDelta: UInt64 = 0
             if let old = previous[pid], old.startTime == startTime {
                 cpuDelta = cpuTime >= old.cpuTime ? cpuTime - old.cpuTime : 0
+                energyDelta = usage.ri_energy_nj >= old.energy ? usage.ri_energy_nj - old.energy : 0
             }
 
-            let total = totals[path] ?? (0, 0)
-            totals[path] = (total.cpu + cpuDelta, total.memory + usage.ri_phys_footprint)
+            let total = totals[path] ?? (0, 0, 0)
+            totals[path] = (total.cpu + cpuDelta, total.memory + usage.ri_phys_footprint, total.energy + energyDelta)
         }
 
         let baseline = previousTime
@@ -79,12 +90,15 @@ final class ProcessMonitor {
         }
 
         let elapsed = Double(now - baseline)
+        let seconds = elapsed * Self.secondsPerTick
+        let reportsEnergy = totals.values.contains { $0.energy > 0 }
         return totals.map { path, total in
             AppUsage(
                 path: path,
                 name: Self.displayName(for: path),
                 cpuPercent: Double(total.cpu) / elapsed * 100,
-                memoryBytes: total.memory
+                memoryBytes: total.memory,
+                watts: reportsEnergy ? Double(total.energy) / 1_000_000_000 / seconds : nil
             )
         }
     }
@@ -101,11 +115,11 @@ final class ProcessMonitor {
         return pids.prefix(max(0, Int(count))).filter { $0 > 0 }
     }
 
-    private func resourceUsage(of pid: pid_t) -> rusage_info_v4? {
-        var info = rusage_info_v4()
+    private func resourceUsage(of pid: pid_t) -> rusage_info_v6? {
+        var info = rusage_info_v6()
         let result = withUnsafeMutablePointer(to: &info) { pointer in
             pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+                proc_pid_rusage(pid, RUSAGE_INFO_V6, $0)
             }
         }
         return result == 0 ? info : nil

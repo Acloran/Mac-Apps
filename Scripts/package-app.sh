@@ -3,9 +3,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="ResourceBar"
-# Raise both for every release, so the installer treats it as an upgrade.
-VERSION="0.3.2"
-BUILD_NUMBER="7"
+# Held here until there is a real release. The installer replaces any installed
+# copy whatever its version, so test builds can share a number.
+VERSION="0.2.0"
+BUILD_NUMBER="3"
 BUILD_DIR="$ROOT_DIR/Build"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
 ZIP_PATH="$BUILD_DIR/$APP_NAME.zip"
@@ -71,8 +72,21 @@ rm -f "$ZIP_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
 
 rm -f "$PKG_PATH"
+PKG_WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$PKG_WORK_DIR"' EXIT
+mkdir "$PKG_WORK_DIR/root"
+ditto --norsrc --noextattr "$APP_DIR" "$PKG_WORK_DIR/root/$APP_NAME.app"
+
+COMPONENTS="$PKG_WORK_DIR/components.plist"
+pkgbuild --analyze --root "$PKG_WORK_DIR/root" "$COMPONENTS" >/dev/null
+# Without these, Installer skips an app that is not newer than the installed one,
+# or updates a copy it finds somewhere other than /Applications.
+plutil -replace 0.BundleIsVersionChecked -bool NO "$COMPONENTS"
+plutil -replace 0.BundleIsRelocatable -bool NO "$COMPONENTS"
+
 pkgbuild \
-    --component "$APP_DIR" \
+    --root "$PKG_WORK_DIR/root" \
+    --component-plist "$COMPONENTS" \
     --install-location "/Applications" \
     --scripts "$ROOT_DIR/Scripts/resourcebar-pkg" \
     --identifier "local.resourcebar.monitor.pkg" \

@@ -238,7 +238,7 @@ private struct MetricCard: View {
 
     private var cardFill: LinearGradient {
         LinearGradient(
-            colors: [series[0].color.opacity(0.16), (series.last ?? series[0]).color.opacity(0.07)],
+            colors: [series[0].color.opacity(0.2), series[0].color.opacity(0.07)],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
@@ -328,7 +328,7 @@ private struct HistoryChart: View {
                 case .active(let location):
                     let end = points.last?.time ?? 0
                     let fraction = location.x / max(1, geometry.size.width)
-                    hoveredTime = end - MetricsHistory.span * (1 - fraction)
+                    hoveredTime = end - MetricsHistory.visibleSpan(of: points) * (1 - fraction)
                 case .ended:
                     hoveredTime = nil
                 }
@@ -344,8 +344,9 @@ private struct HistoryChart: View {
 
         let bounds = scale.range(for: points.flatMap { point in series.compactMap { $0.value(point) } })
         let inset: CGFloat = 2
+        let span = MetricsHistory.visibleSpan(of: points)
         func position(_ point: HistoryPoint, _ value: Double) -> CGPoint {
-            let x = size.width * (1 - (end - point.time) / MetricsHistory.span)
+            let x = size.width * (1 - (end - point.time) / span)
             let clamped = min(max(value, bounds.lowerBound), bounds.upperBound)
             let fraction = (clamped - bounds.lowerBound) / (bounds.upperBound - bounds.lowerBound)
             return CGPoint(x: x, y: size.height - inset - fraction * (size.height - 2 * inset))
@@ -426,7 +427,7 @@ private struct TopAppsView: View {
             }
             .frame(height: AppRow.height * 5, alignment: .top)
 
-            Text("100% CPU is one full core. Excludes macOS system processes.\nGraphs show the last 10 minutes, scaled to fit.")
+            Text("100% CPU is one full core. Energy is CPU power only.\nSome macOS system processes can't be measured.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -441,14 +442,33 @@ private struct AppRow: View {
     let largest: Double
 
     static func amount(of app: AppUsage, by sort: AppSort) -> Double {
-        sort == .cpu ? app.cpuPercent : Double(app.memoryBytes)
+        switch sort {
+        case .cpu:
+            return app.cpuPercent
+        case .energy:
+            return app.watts ?? 0
+        case .memory:
+            return Double(app.memoryBytes)
+        }
+    }
+
+    /// The color of the matching card.
+    private var barColor: NSColor {
+        switch sort {
+        case .cpu:
+            return MetricColor.cpu
+        case .energy:
+            return MetricColor.battery
+        case .memory:
+            return MetricColor.memory
+        }
     }
 
     /// A bar behind the row, relative to the biggest app in the list.
     private var bar: some View {
         GeometryReader { geometry in
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color(nsColor: sort == .cpu ? MetricColor.cpu : MetricColor.memory).opacity(0.22))
+                .fill(Color(nsColor: barColor).opacity(0.25))
                 .frame(width: largest > 0 ? geometry.size.width * Self.amount(of: app, by: sort) / largest : 0)
         }
         .padding(.vertical, 1)
@@ -465,10 +485,13 @@ private struct AppRow: View {
             Spacer(minLength: 8)
             Text(String(format: "%.1f%%", app.cpuPercent))
                 .foregroundStyle(sort == .cpu ? .primary : .secondary)
-                .frame(width: 56, alignment: .trailing)
+                .frame(width: 52, alignment: .trailing)
+            Text(app.watts.map(MetricFormatter.watts) ?? "–")
+                .foregroundStyle(sort == .energy ? .primary : .secondary)
+                .frame(width: 54, alignment: .trailing)
             Text(MetricFormatter.bytes(app.memoryBytes))
                 .foregroundStyle(sort == .memory ? .primary : .secondary)
-                .frame(width: 62, alignment: .trailing)
+                .frame(width: 58, alignment: .trailing)
         }
         .font(.callout)
         .monospacedDigit()
@@ -495,12 +518,17 @@ private enum AppIcons {
 // MARK: - Text
 
 enum PanelText {
+    private static func extent(_ low: Double, _ high: Double) -> String {
+        let ends = [low, high].map { String(format: "%.0f", $0) }
+        return ends[0] == ends[1] ? ends[0] : ends.joined(separator: "–")
+    }
+
     static func percentExtent(_ low: Double, _ high: Double) -> String {
-        String(format: "%.0f–%.0f%%", low * 100, high * 100)
+        extent(low * 100, high * 100) + "%"
     }
 
     static func temperatureExtent(_ low: Double, _ high: Double) -> String {
-        String(format: "%.0f–%.0f°C", low, high)
+        extent(low, high) + "°C"
     }
 
     /// Drain is positive, so a graph that includes charging runs from "in" to "out".
@@ -512,7 +540,7 @@ enum PanelText {
             return "\(text(low)) in – \(text(high)) W out"
         }
         let ends = [abs(low), abs(high)].sorted()
-        return "\(text(ends[0]))–\(text(ends[1])) W"
+        return extent(ends[0], ends[1]) + " W"
     }
 
     static func warning(_ level: MetricLevel, _ warning: String, _ critical: String) -> String? {

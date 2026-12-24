@@ -95,8 +95,8 @@ CPU temperature text uses Mac-oriented thresholds: normal below 80C, orange from
 
 Click the menu bar item to open the panel:
 
-- Each graph covers the last ten minutes and scales to fit its own data. The range in the corner of each card gives the scale. Point at one to see the values at that moment. History is kept in memory only and starts again when the app restarts.
-- `Top apps` counts helper processes with their app. Its CPU figure is a percentage of one core, as in Activity Monitor. macOS does not report its own system processes to apps without admin rights, so those are missing. Apps are only measured while the panel is open.
+- Each graph covers up to the last ten minutes and scales to fit its own data. The range in the corner of each card gives the scale. Point at one to see the values at that moment. History is kept in memory only and starts again when the app restarts.
+- `Top apps` counts helper processes with their app. Energy is the average CPU power macOS reports for the app, in watts; it leaves out the GPU and display, and needs Apple silicon. Its CPU figure is a percentage of one core, as in Activity Monitor. macOS does not report its own system processes to apps without admin rights, so those are missing. Apps are only measured while the panel is open.
 - The `Settings` button sets the menu bar layout, the refresh speed and `Open at Login`, and quits the app.
 
 Refresh speeds:
