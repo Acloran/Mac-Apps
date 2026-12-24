@@ -35,6 +35,8 @@ struct ProcessorTemperatureSnapshot {
 }
 
 struct BatterySnapshot {
+    /// Nil on Macs without a battery.
+    let chargePercent: Int?
     let secondsRemaining: TimeInterval?
     let isCharging: Bool
     let isOnAC: Bool
@@ -221,6 +223,7 @@ final class SystemMonitor {
     }
 
     func batterySnapshot() -> BatterySnapshot {
+        var chargePercent: Int?
         var isCharging = false
         var isOnAC = false
         var reportedSecondsRemaining: TimeInterval?
@@ -233,6 +236,12 @@ final class SystemMonitor {
                 }
 
                 isCharging = isCharging || boolValue(description["Is Charging"])
+                if description["Type"] as? String == "InternalBattery",
+                   let capacity = intValue(description["Current Capacity"]),
+                   let maximum = intValue(description["Max Capacity"]),
+                   maximum > 0 {
+                    chargePercent = Int((Double(capacity) / Double(maximum) * 100).rounded())
+                }
                 if let state = description["Power Source State"] as? String {
                     isOnAC = isOnAC || state == "AC Power"
                 }
@@ -258,6 +267,7 @@ final class SystemMonitor {
 
         let hardware = batteryHardwareSnapshot(isOnAC: isOnAC, isCharging: isCharging)
         return BatterySnapshot(
+            chargePercent: chargePercent,
             secondsRemaining: secondsRemaining,
             isCharging: isCharging,
             isOnAC: isOnAC,

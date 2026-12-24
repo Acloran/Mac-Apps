@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.ps
+import SwiftUI
 
 enum RefreshPreset: String, CaseIterable {
     case efficient
@@ -58,31 +59,18 @@ enum RefreshPreset: String, CaseIterable {
     }
 }
 
-final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static let refreshPresetKey = "refreshPreset"
     private static let displayModeKey = "displayMode"
 
     private let sampler = MetricsSampler()
-    private let statusBar = NSStatusBar.system
+    private let model = PanelModel()
+    private let popover = NSPopover()
 
     private lazy var statusItem = makeStatusItem()
 
-    private let cpuMenuItem = NSMenuItem(title: "CPU Usage: --", action: nil, keyEquivalent: "")
-    private let memoryMenuItem = NSMenuItem(title: "Memory Pressure: --", action: nil, keyEquivalent: "")
-    private let batteryMenuItem = NSMenuItem(title: "Battery Time: --", action: nil, keyEquivalent: "")
-    private let batteryPowerMenuItem = NSMenuItem(title: "Battery Power: --", action: nil, keyEquivalent: "")
-    private let adapterInputMenuItem = NSMenuItem(title: "Adapter Capacity: --", action: nil, keyEquivalent: "")
-    private let temperatureMenuItem = NSMenuItem(title: "Temperature: CPU --", action: nil, keyEquivalent: "")
-    private let networkDownMenuItem = NSMenuItem(title: "Network Down: --", action: nil, keyEquivalent: "")
-    private let networkUpMenuItem = NSMenuItem(title: "Network Up: --", action: nil, keyEquivalent: "")
-    private let diskReadMenuItem = NSMenuItem(title: "SSD Read: --", action: nil, keyEquivalent: "")
-    private let diskWriteMenuItem = NSMenuItem(title: "SSD Write: --", action: nil, keyEquivalent: "")
-    private let fanMenuItem = NSMenuItem(title: "Fan: --", action: nil, keyEquivalent: "")
-    private let loginMenuItem = NSMenuItem(title: "Open at Login", action: #selector(toggleOpenAtLogin), keyEquivalent: "")
-    private let displayModeMenu = NSMenu()
-    private let refreshSpeedMenu = NSMenu()
-
     private var refreshTimer: Timer?
+    private var powerSourceObserver: CFRunLoopSource?
     private var displayMode = DisplayMode(
         rawValue: UserDefaults.standard.string(forKey: ResourceBarApp.displayModeKey) ?? ""
     ) ?? .full
@@ -90,14 +78,18 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rawValue: UserDefaults.standard.string(forKey: ResourceBarApp.refreshPresetKey) ?? ""
     ) ?? .balanced
     private var snapshot = MetricsSnapshot()
-    private var powerSourceObserver: CFRunLoopSource?
+    private var history = MetricsHistory()
+    private var displayedStrip: StatusStripRenderer.Strip?
+    private var lastAppSample: TimeInterval = 0
+    private var previousApp: NSRunningApplication?
+    private var panelOpenedAt: TimeInterval = 0
+    private var panelEventMonitors: [Any] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
-        statusItem.menu = makeMenu()
-
-        render()
+        configurePanel()
+        renderStatusItem()
         updateMetrics(force: true)
         restartTimer()
         observePowerSource()
@@ -110,55 +102,56 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: Readings
+
     @objc private func refreshFromTimer() {
         updateMetrics(force: false)
     }
 
-    @objc private func refreshNow() {
-        updateMetrics(force: true)
-    }
-
     private func updateMetrics(force: Bool) {
         sampler.sample(preset: refreshPreset, force: force) { [weak self] snapshot in
-            self?.snapshot = snapshot
-            self?.render()
+            self?.show(snapshot)
         }
     }
 
-    private func render() {
-        let battery = snapshot.battery
-        let network = snapshot.network
-        let disk = snapshot.disk
+    private func show(_ snapshot: MetricsSnapshot) {
+        let now = ProcessInfo.processInfo.systemUptime
+        self.snapshot = snapshot
+        history.add(snapshot, at: now)
+        renderStatusItem()
 
-        if let button = statusItem.button {
-            button.image = StatusStripRenderer.image(for: snapshot, mode: displayMode, appearance: button.effectiveAppearance)
+        // The closed panel costs nothing: it is not updated, and apps are not measured.
+        guard popover.isShown else {
+            return
         }
+        model.snapshot = snapshot
+        model.points = history.points
+        if now - lastAppSample >= refreshPreset.sensorInterval - refreshPreset.liveInterval / 2 {
+            updateApps()
+        }
+    }
 
-        cpuMenuItem.title = "CPU Usage: \(MetricFormatter.percent(snapshot.cpuUsage))"
-        memoryMenuItem.title = memoryDetail(snapshot.memory)
-        batteryMenuItem.title = batteryDetail(battery)
-        batteryPowerMenuItem.title = batteryPowerDetail(battery)
-        adapterInputMenuItem.title = adapterInputDetail(battery)
-        temperatureMenuItem.title = temperatureDetail(snapshot.processorTemperature, battery: battery)
-        networkDownMenuItem.title = "Network Down: \(MetricFormatter.compactMegabytesPerSecond(network.downBytesPerSecond))"
-        networkUpMenuItem.title = "Network Up: \(MetricFormatter.compactMegabytesPerSecond(network.upBytesPerSecond))"
-        diskReadMenuItem.title = "SSD Read: \(MetricFormatter.compactMegabytesPerSecond(disk.readBytesPerSecond))"
-        diskWriteMenuItem.title = "SSD Write: \(MetricFormatter.compactMegabytesPerSecond(disk.writeBytesPerSecond))"
-        fanMenuItem.title = fanDetail(snapshot.fan)
+    private func updateApps() {
+        lastAppSample = ProcessInfo.processInfo.systemUptime
+        sampler.sampleApps { [weak self] apps in
+            guard let self, self.popover.isShown, let apps else {
+                return
+            }
+            self.model.apps = apps
+        }
+    }
 
-        statusItem.button?.toolTip = [
-            cpuMenuItem.title,
-            memoryMenuItem.title,
-            batteryMenuItem.title,
-            batteryPowerMenuItem.title,
-            adapterInputMenuItem.title,
-            temperatureMenuItem.title,
-            networkDownMenuItem.title,
-            networkUpMenuItem.title,
-            diskReadMenuItem.title,
-            diskWriteMenuItem.title,
-            fanMenuItem.title
-        ].joined(separator: "\n")
+    private func renderStatusItem() {
+        guard let button = statusItem.button else {
+            return
+        }
+        let strip = StatusStripRenderer.strip(for: snapshot, mode: displayMode, appearance: button.effectiveAppearance)
+        guard strip != displayedStrip else {
+            return
+        }
+        displayedStrip = strip
+        button.image = StatusStripRenderer.image(for: strip)
+        button.setAccessibilityLabel("ResourceBar, CPU \(MetricFormatter.percent(snapshot.cpuUsage)), memory pressure \(snapshot.memory.pressurePercent)%")
     }
 
     private func restartTimer() {
@@ -184,7 +177,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let context else {
                 return
             }
-            Unmanaged<ResourceBarApp>.fromOpaque(context).takeUnretainedValue().refreshNow()
+            Unmanaged<ResourceBarApp>.fromOpaque(context).takeUnretainedValue().updateMetrics(force: true)
         }, context)?.takeRetainedValue() else {
             return
         }
@@ -193,37 +186,151 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         powerSourceObserver = source
     }
 
-    @objc private func setRefreshSpeed(_ sender: NSMenuItem) {
-        guard
-            let rawPreset = sender.representedObject as? String,
-            let preset = RefreshPreset(rawValue: rawPreset)
-        else {
+    // MARK: Panel
+
+    private func configurePanel() {
+        // Closing is handled here instead of with .transient, which also closes
+        // the panel when macOS briefly takes focus away as it opens.
+        popover.behavior = .applicationDefined
+        popover.animates = false
+        popover.delegate = self
+
+        model.displayMode = displayMode
+        model.refreshPreset = refreshPreset
+        model.setDisplayMode = { [weak self] in self?.setDisplayMode($0) }
+        model.setRefreshPreset = { [weak self] in self?.setRefreshPreset($0) }
+        model.setOpensAtLogin = { [weak self] in self?.setOpensAtLogin($0) }
+        model.openActivityMonitor = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.openActivityMonitor()
+        }
+        model.quit = { NSApp.terminate(nil) }
+    }
+
+    @objc private func togglePanel() {
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            openPanel()
+        }
+    }
+
+    func openPanel() {
+        guard let button = statusItem.button else {
             return
         }
 
+        model.snapshot = snapshot
+        model.points = history.points
+        model.apps = nil
+        model.errorMessage = nil
+        // The setting can also change in System Settings.
+        model.opensAtLogin = LoginItem.isEnabled
+
+        let controller = NSHostingController(rootView: PanelView(model: model))
+        controller.sizingOptions = .preferredContentSize
+        popover.contentViewController = controller
+
+        previousApp = NSWorkspace.shared.frontmostApplication
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        panelOpenedAt = ProcessInfo.processInfo.systemUptime
+        NSApp.activate(ignoringOtherApps: true)
+        watchForPanelDismissal()
+
+        // App CPU use needs two readings. Take them close together, so the list
+        // appears quickly.
+        updateApps()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            if self?.popover.isShown == true, self?.model.apps == nil {
+                self?.updateApps()
+            }
+        }
+    }
+
+    private func watchForPanelDismissal() {
+        stopWatchingForPanelDismissal()
+
+        // Clicks in other apps. A click on the menu bar item also counts as one
+        // on some macOS versions, but that is left to togglePanel.
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
+            guard let self, !self.isMouseOverStatusItem else {
+                return
+            }
+            self.popover.performClose(nil)
+        }) {
+            panelEventMonitors.append(monitor)
+        }
+
+        let escapeKey: UInt16 = 53
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard event.keyCode == escapeKey else {
+                return event
+            }
+            self?.popover.performClose(nil)
+            return nil
+        }) {
+            panelEventMonitors.append(monitor)
+        }
+    }
+
+    private func stopWatchingForPanelDismissal() {
+        panelEventMonitors.forEach(NSEvent.removeMonitor)
+        panelEventMonitors = []
+    }
+
+    private var isMouseOverStatusItem: Bool {
+        statusItem.button?.window?.frame.contains(NSEvent.mouseLocation) ?? false
+    }
+
+    /// Switching to another app closes the panel, except right after opening.
+    func applicationDidResignActive(_ notification: Notification) {
+        if popover.isShown, ProcessInfo.processInfo.systemUptime - panelOpenedAt > 0.5 {
+            popover.performClose(nil)
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        stopWatchingForPanelDismissal()
+        popover.contentViewController = nil
+        model.apps = nil
+        sampler.resetApps()
+
+        // Hand the keyboard back when the panel closed without a click elsewhere.
+        if NSApp.isActive {
+            previousApp?.activate(options: [])
+        }
+        previousApp = nil
+    }
+
+    // MARK: Settings
+
+    private func setRefreshPreset(_ preset: RefreshPreset) {
         refreshPreset = preset
+        model.refreshPreset = preset
         UserDefaults.standard.set(preset.rawValue, forKey: Self.refreshPresetKey)
-        updateRefreshSpeedMenu()
         restartTimer()
         updateMetrics(force: true)
     }
 
-    @objc private func setDisplayMode(_ sender: NSMenuItem) {
-        guard
-            let rawMode = sender.representedObject as? String,
-            let mode = DisplayMode(rawValue: rawMode)
-        else {
-            return
-        }
-
+    private func setDisplayMode(_ mode: DisplayMode) {
         displayMode = mode
+        model.displayMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: Self.displayModeKey)
-        updateDisplayModeMenu()
-        updateStatusItemLength()
-        render()
+        statusItem.length = StatusStripRenderer.width(for: mode)
+        renderStatusItem()
     }
 
-    @objc private func openActivityMonitor() {
+    private func setOpensAtLogin(_ enabled: Bool) {
+        do {
+            try LoginItem.setEnabled(enabled)
+            model.errorMessage = nil
+        } catch {
+            model.errorMessage = "Couldn't change Open at Login: \(error.localizedDescription)"
+        }
+        model.opensAtLogin = LoginItem.isEnabled
+    }
+
+    private func openActivityMonitor() {
         let candidatePaths = [
             "/System/Applications/Utilities/Activity Monitor.app",
             "/Applications/Utilities/Activity Monitor.app"
@@ -238,12 +345,8 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func quit() {
-        NSApp.terminate(nil)
-    }
-
     private func makeStatusItem() -> NSStatusItem {
-        let item = statusBar.statusItem(withLength: StatusStripRenderer.width(for: displayMode))
+        let item = NSStatusBar.system.statusItem(withLength: StatusStripRenderer.width(for: displayMode))
         item.length = StatusStripRenderer.width(for: displayMode)
         guard let button = item.button else {
             return item
@@ -254,226 +357,10 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.imageScaling = .scaleNone
         button.alignment = .center
         button.contentTintColor = nil
+        button.target = self
+        button.action = #selector(togglePanel)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         return item
-    }
-
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
-        let titleItem = NSMenuItem(title: "ResourceBar", action: nil, keyEquivalent: "")
-        titleItem.isEnabled = false
-
-        [
-            cpuMenuItem,
-            memoryMenuItem,
-            batteryMenuItem,
-            batteryPowerMenuItem,
-            adapterInputMenuItem,
-            temperatureMenuItem,
-            networkDownMenuItem,
-            networkUpMenuItem,
-            diskReadMenuItem,
-            diskWriteMenuItem,
-            fanMenuItem
-        ].forEach { $0.isEnabled = false }
-
-        configureDisplayModeMenu()
-        configureRefreshSpeedMenu()
-
-        menu.addItem(titleItem)
-        menu.addItem(.separator())
-        menu.addItem(cpuMenuItem)
-        menu.addItem(memoryMenuItem)
-        menu.addItem(batteryMenuItem)
-        menu.addItem(batteryPowerMenuItem)
-        menu.addItem(adapterInputMenuItem)
-        menu.addItem(temperatureMenuItem)
-        menu.addItem(fanMenuItem)
-        menu.addItem(.separator())
-        menu.addItem(networkDownMenuItem)
-        menu.addItem(networkUpMenuItem)
-        menu.addItem(diskReadMenuItem)
-        menu.addItem(diskWriteMenuItem)
-        menu.addItem(.separator())
-        let displayModeItem = NSMenuItem(title: "Display Mode", action: nil, keyEquivalent: "")
-        displayModeItem.submenu = displayModeMenu
-        menu.addItem(displayModeItem)
-        let refreshSpeedItem = NSMenuItem(title: "Refresh Speed", action: nil, keyEquivalent: "")
-        refreshSpeedItem.submenu = refreshSpeedMenu
-        menu.addItem(refreshSpeedItem)
-        menu.addItem(loginMenuItem)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Refresh Now", action: #selector(refreshNow), keyEquivalent: "r"))
-        menu.addItem(NSMenuItem(title: "Open Activity Monitor", action: #selector(openActivityMonitor), keyEquivalent: "a"))
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit ResourceBar", action: #selector(quit), keyEquivalent: "q"))
-
-        menu.items.forEach { $0.target = self }
-        menu.delegate = self
-
-        return menu
-    }
-
-    // The setting can also change in System Settings, so read it on every open.
-    func menuWillOpen(_ menu: NSMenu) {
-        loginMenuItem.state = LoginItem.isEnabled ? .on : .off
-    }
-
-    @objc private func toggleOpenAtLogin() {
-        do {
-            try LoginItem.setEnabled(!LoginItem.isEnabled)
-        } catch {
-            NSApp.activate(ignoringOtherApps: true)
-            NSAlert(error: error).runModal()
-        }
-    }
-
-    private func updateStatusItemLength() {
-        statusItem.length = StatusStripRenderer.width(for: displayMode)
-    }
-
-    private func configureDisplayModeMenu() {
-        displayModeMenu.removeAllItems()
-
-        for mode in DisplayMode.allCases {
-            let item = NSMenuItem(
-                title: mode.title,
-                action: #selector(setDisplayMode(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = mode.rawValue
-            displayModeMenu.addItem(item)
-        }
-
-        updateDisplayModeMenu()
-    }
-
-    private func updateDisplayModeMenu() {
-        for item in displayModeMenu.items {
-            item.state = (item.representedObject as? String) == displayMode.rawValue ? .on : .off
-        }
-    }
-
-    private func configureRefreshSpeedMenu() {
-        refreshSpeedMenu.removeAllItems()
-
-        for preset in RefreshPreset.allCases {
-            let item = NSMenuItem(
-                title: "\(preset.title) (\(preset.detail))",
-                action: #selector(setRefreshSpeed(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = preset.rawValue
-            refreshSpeedMenu.addItem(item)
-        }
-
-        updateRefreshSpeedMenu()
-    }
-
-    private func updateRefreshSpeedMenu() {
-        for item in refreshSpeedMenu.items {
-            item.state = (item.representedObject as? String) == refreshPreset.rawValue ? .on : .off
-        }
-    }
-
-    private func memoryDetail(_ memory: MemoryPressureSnapshot) -> String {
-        if let freeLevel = memory.freeLevelPercent {
-            return "Memory Pressure: \(memory.pressurePercent)% (available level \(freeLevel)%)"
-        }
-
-        return "Memory Pressure: \(memory.pressurePercent)%"
-    }
-
-    private func batteryDetail(_ battery: BatterySnapshot) -> String {
-        let time: String
-
-        if battery.isOnAC, let watts = battery.batteryPowerWatts, watts < -0.25 {
-            time = "supplementing adapter"
-        } else if battery.isCharging {
-            time = "charging"
-        } else if battery.isOnAC, battery.secondsRemaining == nil {
-            time = "AC power"
-        } else {
-            time = "\(MetricFormatter.compactMinutes(battery.secondsRemaining)) remaining"
-        }
-
-        return "Battery Time: \(time)"
-    }
-
-    private func batteryPowerDetail(_ battery: BatterySnapshot) -> String {
-        let power = batteryPowerDescription(
-            battery.batteryPowerWatts,
-            isCharging: battery.isCharging,
-            isOnAC: battery.isOnAC
-        )
-        return "Battery Power: \(power)"
-    }
-
-    private func adapterInputDetail(_ battery: BatterySnapshot) -> String {
-        guard battery.isOnAC else {
-            return "Adapter Capacity: not connected"
-        }
-
-        let available = battery.adapterInputWatts.map(MetricFormatter.watts) ?? "-- W"
-        if let adapterWatts = battery.adapterWatts {
-            return "Adapter Capacity: \(available) available (\(MetricFormatter.watts(adapterWatts)) max)"
-        }
-
-        return "Adapter Capacity: \(available) available"
-    }
-
-    private func batteryPowerDescription(_ watts: Double?, isCharging: Bool, isOnAC: Bool) -> String {
-        guard let watts else {
-            return isCharging ? "-- W into battery" : "not charging"
-        }
-
-        if !isOnAC {
-            return "\(MetricFormatter.watts(abs(watts))) out of battery"
-        }
-
-        if watts > 0.25 {
-            return "\(MetricFormatter.watts(watts)) into battery"
-        }
-
-        if watts < -0.25 {
-            return "\(MetricFormatter.watts(abs(watts))) out of battery"
-        }
-
-        return "holding near 0 W"
-    }
-
-    private func temperatureDetail(_ processor: ProcessorTemperatureSnapshot, battery: BatterySnapshot) -> String {
-        let processorTemperature = MetricFormatter.temperature(processor.celsius)
-        let batteryTemperature = MetricFormatter.temperature(battery.temperatureCelsius)
-        return "Temperature: CPU \(processorTemperature), battery \(batteryTemperature), thermal \(thermalStateDescription(ProcessInfo.processInfo.thermalState))"
-    }
-
-    private func fanDetail(_ fan: FanSnapshot) -> String {
-        guard !fan.rpms.isEmpty else {
-            return "Fan: unavailable"
-        }
-
-        let values = fan.rpms.enumerated().map { index, rpm in
-            "F\(index) \(Int(rpm.rounded())) RPM"
-        }.joined(separator: ", ")
-
-        return "Fan: \(values)"
-    }
-
-    private func thermalStateDescription(_ state: ProcessInfo.ThermalState) -> String {
-        switch state {
-        case .nominal:
-            return "nominal"
-        case .fair:
-            return "fair"
-        case .serious:
-            return "serious"
-        case .critical:
-            return "critical"
-        @unknown default:
-            return "unknown"
-        }
     }
 }

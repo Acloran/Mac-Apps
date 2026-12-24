@@ -1,6 +1,6 @@
 # ResourceBar
 
-ResourceBar is a small native macOS menu bar app that shows CPU usage, CPU temperature, memory pressure, battery estimate, network throughput, and SSD throughput in one compact fixed-width menu bar item. Fan speed and extra sensor detail are available in the click menu.
+ResourceBar is a small native macOS menu bar app that shows CPU usage, CPU temperature, memory pressure, battery estimate, network throughput, and SSD throughput in one compact fixed-width menu bar item. Click it for a panel with ten-minute graphs, battery power, fan speed and the apps using the most CPU and memory.
 
 This repository also includes DisplayBar, a native menu bar display-control app for brightness, RGB/YCbCr-style output modes, bit depth, HiDPI/scaled modes, and XDR/EDR brightness boosting on built-in HDR-capable displays.
 
@@ -16,7 +16,7 @@ swift build
 swift run ResourceBar
 ```
 
-The app is menu-bar-only, so it does not show a Dock icon or main window. Use the ResourceBar menu item to see detailed readings or quit it.
+The app is menu-bar-only, so it does not show a Dock icon or main window. Click the ResourceBar menu bar item to see detailed readings or quit it.
 
 ## Package as a macOS app and installer
 
@@ -93,7 +93,13 @@ MP   43%
 
 CPU temperature text uses Mac-oriented thresholds: normal below 80C, orange from 80C, and red from 95C.
 
-Click the menu bar item to see detailed readings, turn on `Open at Login`, choose a display mode, and choose a refresh speed:
+Click the menu bar item to open the panel:
+
+- Each graph covers the last ten minutes. Point at one to see the values at that moment. History is kept in memory only and starts again when the app restarts.
+- `Top apps` counts helper processes with their app. Its CPU figure is a percentage of one core, as in Activity Monitor. macOS does not report its own system processes to apps without admin rights, so those are missing. Apps are only measured while the panel is open.
+- The gear menu sets the menu bar layout, the refresh speed and `Open at Login`, and quits the app.
+
+Refresh speeds:
 
 | Speed | CPU, network, SSD | Battery power, memory, temperature, fans | Battery time, adapter |
 | --- | --- | --- | --- |
@@ -103,13 +109,13 @@ Click the menu bar item to see detailed readings, turn on `Open at Login`, choos
 
 ## Notes
 
-- Readings keep updating while the menu is open, and refresh at once when the charger is connected or disconnected.
+- Readings keep updating while the panel is open, and refresh at once when the charger is connected or disconnected.
 - Battery power is read live from the SMC on Apple silicon and lightly smoothed. Other Macs fall back to the battery driver, which only updates about once a minute.
 - Metrics are read on a background queue, so slow sensors do not block the menu bar.
 - Timer tolerance is enabled so macOS can coalesce wakeups.
 - Metrics use native Mach, BSD, and IOKit calls. The app does not shell out to `powermetrics`, `pmset`, `memory_pressure`, or `ioreg` during normal operation.
-- The menu bar temperature is read from SMC processor sensors when available. The click menu also shows battery temperature and system thermal state.
-- The click menu shows signed battery power: watts into the battery while charging or watts out of the battery when the Mac is supplementing a weak adapter.
-- The click menu also shows adapter capacity from power telemetry, plus the connected adapter's negotiated maximum wattage. This is an available input/limit reading, not a wall-meter measurement of the Mac's current consumption.
+- The menu bar temperature is read from SMC processor sensors when available. The panel also shows battery temperature, and warns when macOS reports serious heat.
+- The panel shows which way battery power flows: `in` while charging, `out` while draining, including when the Mac is supplementing a weak adapter.
+- While plugged in, the panel shows the connected adapter's negotiated maximum wattage. This is a limit, not the Mac's current consumption.
 - When the Mac is plugged in but net battery power is flowing out, the menu bar battery slot shows `OUT` instead of `CHG`.
-- Fan RPM is read through AppleSMC when available and shown only in the click menu.
+- Fan RPM is read through AppleSMC when available and shown only in the panel.
