@@ -3,6 +3,20 @@ import AppKit
 /// Colors and warning levels shared by the menu bar and the panel, so a reading
 /// always looks the same in both.
 enum MetricColor {
+    static let cpu = NSColor.systemCyan
+    static let memory = NSColor.systemPurple
+    // Pinker than the system pink, which is hard to tell from the upload red.
+    static let temperature = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 1, green: 0.42, blue: 0.75, alpha: 1)
+            : NSColor(srgbRed: 0.85, green: 0.22, blue: 0.58, alpha: 1)
+    }
+    // The system yellow is too pale to read on a light background.
+    static let battery = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? .systemYellow
+            : NSColor(srgbRed: 0.70, green: 0.53, blue: 0, alpha: 1)
+    }
     static let download = NSColor.systemBlue
     static let upload = NSColor.systemRed
     static let diskRead = NSColor.systemGreen

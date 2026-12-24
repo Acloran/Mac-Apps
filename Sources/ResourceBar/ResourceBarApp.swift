@@ -66,6 +66,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let sampler = MetricsSampler()
     private let model = PanelModel()
     private let popover = NSPopover()
+    private lazy var settingsMenu = SettingsMenu(model: model)
 
     private lazy var statusItem = makeStatusItem()
 
@@ -197,12 +198,15 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         model.displayMode = displayMode
         model.refreshPreset = refreshPreset
+        model.showSettings = { [weak self] in self?.settingsMenu.show(from: $0) }
         model.setDisplayMode = { [weak self] in self?.setDisplayMode($0) }
         model.setRefreshPreset = { [weak self] in self?.setRefreshPreset($0) }
         model.setOpensAtLogin = { [weak self] in self?.setOpensAtLogin($0) }
         model.openActivityMonitor = { [weak self] in
-            self?.popover.performClose(nil)
+            // Activity Monitor takes over, so do not go back to the previous app.
+            self?.previousApp = nil
             self?.openActivityMonitor()
+            self?.popover.performClose(nil)
         }
         model.quit = { NSApp.terminate(nil) }
     }
@@ -339,7 +343,9 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         for path in candidatePaths {
             let url = URL(fileURLWithPath: path)
             if FileManager.default.fileExists(atPath: url.path) {
-                NSWorkspace.shared.open(url)
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                NSWorkspace.shared.openApplication(at: url, configuration: configuration)
                 return
             }
         }

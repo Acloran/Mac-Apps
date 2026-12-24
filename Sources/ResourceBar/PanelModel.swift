@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 enum AppSort: String, CaseIterable {
     case cpu = "CPU"
@@ -17,6 +17,7 @@ final class PanelModel: ObservableObject {
     @Published var opensAtLogin = false
     @Published var errorMessage: String?
 
+    var showSettings: (NSView) -> Void = { _ in }
     var setDisplayMode: (DisplayMode) -> Void = { _ in }
     var setRefreshPreset: (RefreshPreset) -> Void = { _ in }
     var setOpensAtLogin: (Bool) -> Void = { _ in }

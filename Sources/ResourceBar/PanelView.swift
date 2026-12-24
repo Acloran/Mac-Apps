@@ -41,23 +41,25 @@ struct PanelView: View {
             title: "CPU",
             symbol: "cpu",
             points: model.points,
-            series: [ChartSeries(name: "CPU", value: \.cpu, level: MetricLevel.cpu) { MetricFormatter.percent($0) }],
-            range: { _ in 0...1 },
+            series: [ChartSeries(name: "CPU", color: MetricColor.cpu, value: \.cpu, level: MetricLevel.cpu) { MetricFormatter.percent($0) }],
+            scale: ChartScale(minimumSpan: 0.05),
             caption: "\(ProcessInfo.processInfo.activeProcessorCount) cores",
-            warning: PanelText.warning(MetricLevel.cpu(model.snapshot.cpuUsage), "Busy", "Very busy")
+            warning: PanelText.warning(MetricLevel.cpu(model.snapshot.cpuUsage), "Busy", "Very busy"),
+            extentText: PanelText.percentExtent
         )
     }
 
     private var memoryCard: some View {
         let memory = model.snapshot.memory
         return MetricCard(
-            title: "Memory pressure",
+            title: "Memory",
             symbol: "memorychip",
             points: model.points,
-            series: [ChartSeries(name: "Memory pressure", value: \.memory, level: MetricLevel.memory) { MetricFormatter.percent($0) }],
-            range: { _ in 0...1 },
-            caption: "\(100 - memory.pressurePercent)% available",
-            warning: PanelText.warning(MetricLevel.memory(memory.pressure), "High", "Very high")
+            series: [ChartSeries(name: "Memory pressure", color: MetricColor.memory, value: \.memory, level: MetricLevel.memory) { MetricFormatter.percent($0) }],
+            scale: ChartScale(minimumSpan: 0.05),
+            caption: "Pressure · \(100 - memory.pressurePercent)% available",
+            warning: PanelText.warning(MetricLevel.memory(memory.pressure), "High", "Very high"),
+            extentText: PanelText.percentExtent
         )
     }
 
@@ -68,12 +70,13 @@ struct PanelView: View {
             title: "Battery \(battery.chargePercent.map { "\($0)%" } ?? "")",
             symbol: battery.isOnAC ? "battery.100.bolt" : "battery.75",
             points: model.points,
-            series: [ChartSeries(name: "Battery power", value: \.drainWatts) {
+            series: [ChartSeries(name: "Battery power", color: MetricColor.battery, value: \.drainWatts) {
                 MetricFormatter.watts(abs($0)) + ($0 < -0.25 ? " in" : $0 > 0.25 ? " out" : "")
             }],
-            range: { values in min(0, values.min() ?? 0)...max(10, values.max() ?? 0) },
+            scale: ChartScale(minimumSpan: 2),
             caption: PanelText.battery(battery),
-            warning: isSupplementing ? "Draining on adapter" : nil
+            warning: isSupplementing ? "Draining on adapter" : nil,
+            extentText: PanelText.wattsExtent
         )
     }
 
@@ -86,13 +89,14 @@ struct PanelView: View {
         }
 
         return MetricCard(
-            title: "CPU temperature",
+            title: "Temperature",
             symbol: "thermometer.medium",
             points: model.points,
-            series: [ChartSeries(name: "CPU temperature", value: \.temperature, level: MetricLevel.temperature) { PanelText.temperature($0) }],
-            range: { _ in 20...110 },
+            series: [ChartSeries(name: "CPU temperature", color: MetricColor.temperature, value: \.temperature, level: MetricLevel.temperature) { PanelText.temperature($0) }],
+            scale: ChartScale(minimumSpan: 5),
             caption: PanelText.cooling(battery: model.snapshot.battery, fan: model.snapshot.fan),
-            warning: warning
+            warning: warning,
+            extentText: PanelText.temperatureExtent
         )
     }
 
@@ -105,7 +109,7 @@ struct PanelView: View {
                 ChartSeries(name: "Down", color: MetricColor.download, value: \.download, format: PanelText.rate),
                 ChartSeries(name: "Up", color: MetricColor.upload, value: \.upload, format: PanelText.rate)
             ],
-            range: { values in 0...max(102_400, values.max() ?? 0) }
+            scale: ChartScale(minimumSpan: 10_240, startsAtZero: true)
         )
     }
 
@@ -118,46 +122,18 @@ struct PanelView: View {
                 ChartSeries(name: "Read", color: MetricColor.diskRead, value: \.diskRead, format: PanelText.rate),
                 ChartSeries(name: "Write", color: MetricColor.diskWrite, value: \.diskWrite, format: PanelText.rate)
             ],
-            range: { values in 0...max(1_048_576, values.max() ?? 0) }
+            scale: ChartScale(minimumSpan: 102_400, startsAtZero: true)
         )
     }
 
     // MARK: Footer
 
     private var footer: some View {
-        HStack {
-            Text("Graphs show the last 10 minutes")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button(action: model.openActivityMonitor) {
-                Image(systemName: "waveform.path.ecg")
-            }
-            .buttonStyle(.borderless)
-            .help("Open Activity Monitor")
-            .accessibilityLabel("Open Activity Monitor")
-
-            Menu {
-                Picker("Menu Bar", selection: Binding(get: { model.displayMode }, set: { model.setDisplayMode($0) })) {
-                    ForEach(DisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.menu)
-                Picker("Refresh Speed", selection: Binding(get: { model.refreshPreset }, set: { model.setRefreshPreset($0) })) {
-                    ForEach(RefreshPreset.allCases, id: \.self) { Text("\($0.title) (\($0.detail))").tag($0) }
-                }
-                .pickerStyle(.menu)
-                Toggle("Open at Login", isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
-                Divider()
-                Button("Quit ResourceBar", action: model.quit)
-            } label: {
-                Image(systemName: "gearshape")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Settings")
-            .accessibilityLabel("Settings")
+        HStack(spacing: 8) {
+            PanelButton(title: "Activity Monitor", symbol: "waveform.path.ecg") { _ in model.openActivityMonitor() }
+            PanelButton(title: "Settings", symbol: "gearshape", opensMenu: true) { model.showSettings($0) }
         }
+        .frame(height: 30)
     }
 }
 
@@ -170,10 +146,9 @@ struct ChartSeries {
     let level: (Double) -> MetricLevel
     let format: (Double) -> String
 
-    /// Readings without a color of their own in the menu bar are drawn in gray.
     init(
         name: String,
-        color: NSColor = .systemGray,
+        color: NSColor,
         value: @escaping (HistoryPoint) -> Double?,
         level: @escaping (Double) -> MetricLevel = { _ in .normal },
         format: @escaping (Double) -> String
@@ -190,6 +165,24 @@ struct ChartSeries {
     }
 }
 
+/// Fits a graph to its own data, with a little room above and below.
+struct ChartScale {
+    /// The smallest range to show, so tiny wobbles do not look like big swings.
+    let minimumSpan: Double
+    var startsAtZero = false
+
+    func range(for values: [Double]) -> ClosedRange<Double> {
+        let low = startsAtZero ? 0 : values.min() ?? 0
+        let high = max(values.max() ?? low, low)
+        let span = max(high - low, minimumSpan)
+        if startsAtZero {
+            return 0...(span * 1.08)
+        }
+        let middle = (low + high) / 2
+        return (middle - span * 0.58)...(middle + span * 0.58)
+    }
+}
+
 /// One reading with its recent history. Pointing at the graph shows the values
 /// at that moment instead of the current ones.
 private struct MetricCard: View {
@@ -197,9 +190,10 @@ private struct MetricCard: View {
     let symbol: String
     let points: [HistoryPoint]
     let series: [ChartSeries]
-    let range: ([Double]) -> ClosedRange<Double>
+    let scale: ChartScale
     var caption = ""
     var warning: String?
+    var extentText: ((Double, Double) -> String)?
 
     @State private var hoveredTime: TimeInterval?
 
@@ -215,11 +209,15 @@ private struct MetricCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
+                    .foregroundStyle(series[0].color)
                     .frame(width: 14)
                 Text(title)
                 Spacer(minLength: 0)
                 if let hovered, series.count > 1 {
                     Text(age(of: hovered))
+                } else if let extent {
+                    // The graph has no axis, so this gives its scale.
+                    Text(extent).monospacedDigit().help("Lowest and highest in the last 10 minutes")
                 }
             }
             .font(.caption)
@@ -229,13 +227,21 @@ private struct MetricCard: View {
             readings(at: hovered)
                 .frame(height: 38, alignment: .topLeading)
 
-            HistoryChart(points: points, series: series, range: range, hoveredTime: $hoveredTime, hoveredPoint: hovered)
+            HistoryChart(points: points, series: series, scale: scale, hoveredTime: $hoveredTime, hoveredPoint: hovered)
                 .frame(height: 32)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(cardFill))
         .accessibilityElement(children: .combine)
+    }
+
+    private var cardFill: LinearGradient {
+        LinearGradient(
+            colors: [series[0].color.opacity(0.16), (series.last ?? series[0]).color.opacity(0.07)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     @ViewBuilder
@@ -281,6 +287,15 @@ private struct MetricCard: View {
         }
     }
 
+    /// The lowest and highest values shown, or just the peak for rates.
+    private var extent: String? {
+        let values = points.flatMap { point in series.compactMap { $0.value(point) } }
+        guard let low = values.min(), let high = values.max() else {
+            return nil
+        }
+        return scale.startsAtZero ? "max " + series[0].format(high) : extentText?(low, high)
+    }
+
     private func warningColor(at point: HistoryPoint?) -> Color {
         let color = series[0].textColor(at: point)
         return color == .primary ? Color(nsColor: .systemOrange) : color
@@ -298,7 +313,7 @@ private struct MetricCard: View {
 private struct HistoryChart: View {
     let points: [HistoryPoint]
     let series: [ChartSeries]
-    let range: ([Double]) -> ClosedRange<Double>
+    let scale: ChartScale
     @Binding var hoveredTime: TimeInterval?
     let hoveredPoint: HistoryPoint?
 
@@ -327,7 +342,7 @@ private struct HistoryChart: View {
             return
         }
 
-        let bounds = range(points.flatMap { point in series.compactMap { $0.value(point) } })
+        let bounds = scale.range(for: points.flatMap { point in series.compactMap { $0.value(point) } })
         let inset: CGFloat = 2
         func position(_ point: HistoryPoint, _ value: Double) -> CGPoint {
             let x = size.width * (1 - (end - point.time) / MetricsHistory.span)
@@ -357,7 +372,8 @@ private struct HistoryChart: View {
                 area.addLine(to: CGPoint(x: last.x, y: baselineY))
                 area.addLine(to: CGPoint(x: first.x, y: baselineY))
                 area.closeSubpath()
-                context.fill(area, with: .color(item.color.opacity(0.2)))
+                let fade = Gradient(colors: [item.color.opacity(0.5), item.color.opacity(0.08)])
+                context.fill(area, with: .linearGradient(fade, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
             }
             context.stroke(line, with: .color(item.color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         }
@@ -401,7 +417,8 @@ private struct TopAppsView: View {
             // Always five rows tall, so the panel never changes size.
             VStack(spacing: 0) {
                 if let apps = model.topApps {
-                    ForEach(apps) { AppRow(app: $0, sort: model.appSort) }
+                    let largest = apps.map { AppRow.amount(of: $0, by: model.appSort) }.max() ?? 0
+                    ForEach(apps) { AppRow(app: $0, sort: model.appSort, largest: largest) }
                 } else {
                     Text("Measuring…").font(.callout).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -409,7 +426,7 @@ private struct TopAppsView: View {
             }
             .frame(height: AppRow.height * 5, alignment: .top)
 
-            Text("100% is one full core. Excludes macOS system processes.")
+            Text("100% CPU is one full core. Excludes macOS system processes.\nGraphs show the last 10 minutes, scaled to fit.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -421,6 +438,22 @@ private struct AppRow: View {
 
     let app: AppUsage
     let sort: AppSort
+    let largest: Double
+
+    static func amount(of app: AppUsage, by sort: AppSort) -> Double {
+        sort == .cpu ? app.cpuPercent : Double(app.memoryBytes)
+    }
+
+    /// A bar behind the row, relative to the biggest app in the list.
+    private var bar: some View {
+        GeometryReader { geometry in
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color(nsColor: sort == .cpu ? MetricColor.cpu : MetricColor.memory).opacity(0.22))
+                .frame(width: largest > 0 ? geometry.size.width * Self.amount(of: app, by: sort) / largest : 0)
+        }
+        .padding(.vertical, 1)
+        .accessibilityHidden(true)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -439,7 +472,9 @@ private struct AppRow: View {
         }
         .font(.callout)
         .monospacedDigit()
+        .padding(.horizontal, 6)
         .frame(height: Self.height)
+        .background(alignment: .leading) { bar }
         .accessibilityElement(children: .combine)
     }
 }
@@ -460,6 +495,26 @@ private enum AppIcons {
 // MARK: - Text
 
 enum PanelText {
+    static func percentExtent(_ low: Double, _ high: Double) -> String {
+        String(format: "%.0f–%.0f%%", low * 100, high * 100)
+    }
+
+    static func temperatureExtent(_ low: Double, _ high: Double) -> String {
+        String(format: "%.0f–%.0f°C", low, high)
+    }
+
+    /// Drain is positive, so a graph that includes charging runs from "in" to "out".
+    static func wattsExtent(_ low: Double, _ high: Double) -> String {
+        func text(_ watts: Double) -> String {
+            String(format: "%.0f", abs(watts))
+        }
+        if low < -0.5, high > 0.5 {
+            return "\(text(low)) in – \(text(high)) W out"
+        }
+        let ends = [abs(low), abs(high)].sorted()
+        return "\(text(ends[0]))–\(text(ends[1])) W"
+    }
+
     static func warning(_ level: MetricLevel, _ warning: String, _ critical: String) -> String? {
         switch level {
         case .normal:

@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="ResourceBar"
 # Raise both for every release, so the installer treats it as an upgrade.
-VERSION="0.3.1"
-BUILD_NUMBER="6"
+VERSION="0.3.2"
+BUILD_NUMBER="7"
 BUILD_DIR="$ROOT_DIR/Build"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
 ZIP_PATH="$BUILD_DIR/$APP_NAME.zip"
