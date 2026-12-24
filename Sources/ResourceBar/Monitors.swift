@@ -40,7 +40,7 @@ struct BatterySnapshot {
     let isOnAC: Bool
     let temperatureCelsius: Double?
     let virtualTemperatureCelsius: Double?
-    let batteryPowerWatts: Double?
+    var batteryPowerWatts: Double?
     let adapterInputWatts: Double?
     let adapterWatts: Double?
 }
@@ -101,7 +101,7 @@ final class SystemMonitor {
     // of a live reading. A key counts as live once its value has changed.
     private var firstTemperatureReadings: [String: Double] = [:]
     private var liveTemperatureKeys: Set<String> = []
-    private var temperatureSampleCount = 0
+    private var temperatureWarmUpEnd: TimeInterval?
 
     func cpuUsage() -> Double {
         guard let current = readCPUSample() else {
@@ -196,15 +196,29 @@ final class SystemMonitor {
         }
 
         // After a warm-up, stop polling keys that never changed, to keep each
-        // refresh cheap.
-        temperatureSampleCount += 1
-        if temperatureSampleCount == 20, !liveTemperatureKeys.isEmpty {
-            processorTemperatureKeys = processorTemperatureKeys.filter { liveTemperatureKeys.contains($0) }
+        // refresh cheap. The warm-up is timed, so idle cores get the same chance
+        // to report a change at every refresh speed.
+        let now = ProcessInfo.processInfo.systemUptime
+        if let end = temperatureWarmUpEnd {
+            if now >= end, !liveTemperatureKeys.isEmpty {
+                processorTemperatureKeys = processorTemperatureKeys.filter { liveTemperatureKeys.contains($0) }
+                temperatureWarmUpEnd = .infinity
+            }
+        } else {
+            temperatureWarmUpEnd = now + 120
         }
 
         let liveReadings = readings.filter { liveTemperatureKeys.contains($0.key) }
         let temperatures = liveReadings.isEmpty ? Array(readings.values) : Array(liveReadings.values)
         return ProcessorTemperatureSnapshot(celsius: temperatures.max(), sensorCount: temperatures.count)
+    }
+
+    /// Battery power from the SMC, which updates about once a second. The battery
+    /// driver's own values only change about once a minute. Positive is into the
+    /// battery, negative is out of it.
+    func liveBatteryPowerWatts() -> Double? {
+        var watts = 0.0
+        return ResourceBarSMCBatteryPower(&watts) == 1 ? watts : nil
     }
 
     func batterySnapshot() -> BatterySnapshot {

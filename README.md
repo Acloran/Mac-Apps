@@ -30,7 +30,7 @@ The package script creates:
 
 - `Build/ResourceBar.app`: local app bundle.
 - `Build/ResourceBar.zip`: single-file drag-install copy of the app.
-- `Build/ResourceBar.pkg`: installer package that installs `ResourceBar.app` into `/Applications`.
+- `Build/ResourceBar.pkg`: installer package that installs `ResourceBar.app` into `/Applications`. If ResourceBar is already running, it quits the old version, replaces it and opens the new one. Settings are kept.
 
 Because the app is not notarized with an Apple Developer ID, another Mac may require right-clicking the app or installer and choosing `Open` the first time.
 
@@ -95,14 +95,17 @@ CPU temperature text uses Mac-oriented thresholds: normal below 80C, orange from
 
 Click the menu bar item to see detailed readings, choose a display mode, and choose a refresh speed:
 
-- `Efficient`: live metrics every 5 seconds; slower sensors every 20 seconds.
-- `Balanced`: live metrics every 2 seconds; slower sensors every 10 seconds.
-- `Fast`: live metrics every 1 second; slower sensors every 5 seconds.
+| Speed | CPU, network, SSD | Battery power, memory, temperature, fans | Battery time, adapter |
+| --- | --- | --- | --- |
+| `Efficient` | 5s | 10s | 20s |
+| `Balanced` | 2s | 4s | 10s |
+| `Fast` | 1s | 2s | 5s |
 
 ## Notes
 
-- CPU, network, and SSD counters use the selected live refresh speed.
-- Memory pressure, battery, temperature, and fan RPM use the selected slower refresh speed.
+- Readings keep updating while the menu is open, and refresh at once when the charger is connected or disconnected.
+- Battery power is read live from the SMC on Apple silicon and lightly smoothed. Other Macs fall back to the battery driver, which only updates about once a minute.
+- Metrics are read on a background queue, so slow sensors do not block the menu bar.
 - Timer tolerance is enabled so macOS can coalesce wakeups.
 - Metrics use native Mach, BSD, and IOKit calls. The app does not shell out to `powermetrics`, `pmset`, `memory_pressure`, or `ioreg` during normal operation.
 - The menu bar temperature is read from SMC processor sensors when available. The click menu also shows battery temperature, battery virtual temperature, and system thermal state.

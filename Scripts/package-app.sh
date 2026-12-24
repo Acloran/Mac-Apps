@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="ResourceBar"
+# Raise both for every release, so the installer treats it as an upgrade.
+VERSION="0.2.0"
+BUILD_NUMBER="3"
 BUILD_DIR="$ROOT_DIR/Build"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
 ZIP_PATH="$BUILD_DIR/$APP_NAME.zip"
@@ -27,7 +30,7 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp ".build/release/$APP_NAME" "$MACOS_DIR/$APP_NAME"
 cp "$ICON_PATH" "$RESOURCES_DIR/$APP_NAME.icns"
 
-cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -45,9 +48,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.1</string>
+    <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -71,8 +74,9 @@ rm -f "$PKG_PATH"
 pkgbuild \
     --component "$APP_DIR" \
     --install-location "/Applications" \
+    --scripts "$ROOT_DIR/Scripts/resourcebar-pkg" \
     --identifier "local.resourcebar.monitor.pkg" \
-    --version "0.1.1" \
+    --version "$VERSION" \
     "$PKG_PATH"
 
 echo "Built $APP_DIR"

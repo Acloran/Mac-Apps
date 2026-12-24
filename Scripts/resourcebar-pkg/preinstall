@@ -1,0 +1,11 @@
+#!/bin/bash
+# Quit any running copy so the installer never replaces files in use.
+[ "$3" = "/" ] || exit 0
+
+/usr/bin/pkill -x ResourceBar || exit 0
+for _ in {1..25}; do
+    /usr/bin/pgrep -x ResourceBar >/dev/null || exit 0
+    /bin/sleep 0.2
+done
+/usr/bin/pkill -9 -x ResourceBar
+exit 0

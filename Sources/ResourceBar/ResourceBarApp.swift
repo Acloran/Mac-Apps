@@ -1,6 +1,7 @@
 import AppKit
+import IOKit.ps
 
-private enum RefreshPreset: String, CaseIterable {
+enum RefreshPreset: String, CaseIterable {
     case efficient
     case balanced
     case fast
@@ -16,7 +17,8 @@ private enum RefreshPreset: String, CaseIterable {
         }
     }
 
-    var fastInterval: TimeInterval {
+    /// CPU, network and SSD.
+    var liveInterval: TimeInterval {
         switch self {
         case .efficient:
             return 5
@@ -27,7 +29,20 @@ private enum RefreshPreset: String, CaseIterable {
         }
     }
 
-    var slowInterval: TimeInterval {
+    /// Battery power, memory pressure, CPU temperature and fans.
+    var sensorInterval: TimeInterval {
+        switch self {
+        case .efficient:
+            return 10
+        case .balanced:
+            return 4
+        case .fast:
+            return 2
+        }
+    }
+
+    /// Battery time, battery temperature and adapter details.
+    var batteryInterval: TimeInterval {
         switch self {
         case .efficient:
             return 20
@@ -39,7 +54,7 @@ private enum RefreshPreset: String, CaseIterable {
     }
 
     var detail: String {
-        "live \(Int(fastInterval))s, slow \(Int(slowInterval))s"
+        "live \(Int(liveInterval))s, sensors \(Int(sensorInterval))s, battery time \(Int(batteryInterval))s"
     }
 }
 
@@ -47,7 +62,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
     private static let refreshPresetKey = "refreshPreset"
     private static let displayModeKey = "displayMode"
 
-    private let monitor = SystemMonitor()
+    private let sampler = MetricsSampler()
     private let statusBar = NSStatusBar.system
 
     private lazy var statusItem = makeStatusItem()
@@ -73,72 +88,62 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
     private var refreshPreset = RefreshPreset(
         rawValue: UserDefaults.standard.string(forKey: ResourceBarApp.refreshPresetKey) ?? ""
     ) ?? .balanced
-    private var lastSlowRefresh = Date.distantPast
-    private var cachedMemory = MemoryPressureSnapshot(pressurePercent: 0, freeLevelPercent: nil)
-    private var cachedProcessorTemperature = ProcessorTemperatureSnapshot(celsius: nil, sensorCount: 0)
-    private var cachedBattery = BatterySnapshot(
-        secondsRemaining: nil,
-        isCharging: false,
-        isOnAC: false,
-        temperatureCelsius: nil,
-        virtualTemperatureCelsius: nil,
-        batteryPowerWatts: nil,
-        adapterInputWatts: nil,
-        adapterWatts: nil
-    )
-    private var cachedFan = FanSnapshot(rpms: [])
+    private var snapshot = MetricsSnapshot()
+    private var powerSourceObserver: CFRunLoopSource?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
         statusItem.menu = makeMenu()
 
-        updateMetrics(forceSlowRefresh: true)
+        render()
+        updateMetrics(force: true)
         restartTimer()
+        observePowerSource()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         refreshTimer?.invalidate()
+        if let powerSourceObserver {
+            CFRunLoopSourceInvalidate(powerSourceObserver)
+        }
     }
 
     @objc private func refreshFromTimer() {
-        updateMetrics(forceSlowRefresh: false)
+        updateMetrics(force: false)
     }
 
     @objc private func refreshNow() {
-        updateMetrics(forceSlowRefresh: true)
+        updateMetrics(force: true)
     }
 
-    private func updateMetrics(forceSlowRefresh: Bool) {
-        let cpuUsage = monitor.cpuUsage()
-        let network = monitor.networkSnapshot()
-        let disk = monitor.diskSnapshot()
-        refreshSlowMetrics(force: forceSlowRefresh)
+    private func updateMetrics(force: Bool) {
+        sampler.sample(preset: refreshPreset, force: force) { [weak self] snapshot in
+            self?.snapshot = snapshot
+            self?.render()
+        }
+    }
 
-        let snapshot = StatusStripSnapshot(
-            cpuUsage: cpuUsage,
-            processorTemperature: cachedProcessorTemperature,
-            memoryPressure: cachedMemory,
-            battery: cachedBattery,
-            disk: disk,
-            network: network
-        )
+    private func render() {
+        let battery = snapshot.battery
+        let network = snapshot.network
+        let disk = snapshot.disk
 
         if let button = statusItem.button {
             button.image = StatusStripRenderer.image(for: snapshot, mode: displayMode, appearance: button.effectiveAppearance)
         }
 
-        cpuMenuItem.title = "CPU Usage: \(MetricFormatter.percent(cpuUsage))"
-        memoryMenuItem.title = memoryDetail(cachedMemory)
-        batteryMenuItem.title = batteryDetail(cachedBattery)
-        batteryPowerMenuItem.title = batteryPowerDetail(cachedBattery)
-        adapterInputMenuItem.title = adapterInputDetail(cachedBattery)
-        temperatureMenuItem.title = temperatureDetail(cachedProcessorTemperature, battery: cachedBattery)
+        cpuMenuItem.title = "CPU Usage: \(MetricFormatter.percent(snapshot.cpuUsage))"
+        memoryMenuItem.title = memoryDetail(snapshot.memory)
+        batteryMenuItem.title = batteryDetail(battery)
+        batteryPowerMenuItem.title = batteryPowerDetail(battery)
+        adapterInputMenuItem.title = adapterInputDetail(battery)
+        temperatureMenuItem.title = temperatureDetail(snapshot.processorTemperature, battery: battery)
         networkDownMenuItem.title = "Network Down: \(MetricFormatter.compactMegabytesPerSecond(network.downBytesPerSecond))"
         networkUpMenuItem.title = "Network Up: \(MetricFormatter.compactMegabytesPerSecond(network.upBytesPerSecond))"
         diskReadMenuItem.title = "SSD Read: \(MetricFormatter.compactMegabytesPerSecond(disk.readBytesPerSecond))"
         diskWriteMenuItem.title = "SSD Write: \(MetricFormatter.compactMegabytesPerSecond(disk.writeBytesPerSecond))"
-        fanMenuItem.title = fanDetail(cachedFan)
+        fanMenuItem.title = fanDetail(snapshot.fan)
 
         statusItem.button?.toolTip = [
             cpuMenuItem.title,
@@ -155,29 +160,36 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
         ].joined(separator: "\n")
     }
 
-    private func refreshSlowMetrics(force: Bool) {
-        let now = Date()
-        guard force || now.timeIntervalSince(lastSlowRefresh) >= refreshPreset.slowInterval else {
-            return
-        }
-
-        cachedMemory = monitor.memoryPressureSnapshot()
-        cachedProcessorTemperature = monitor.processorTemperatureSnapshot()
-        cachedBattery = monitor.batterySnapshot()
-        cachedFan = monitor.fanSnapshot()
-        lastSlowRefresh = now
-    }
-
     private func restartTimer() {
         refreshTimer?.invalidate()
-        refreshTimer = Timer.scheduledTimer(
-            timeInterval: refreshPreset.fastInterval,
+        let timer = Timer(
+            timeInterval: refreshPreset.liveInterval,
             target: self,
             selector: #selector(refreshFromTimer),
             userInfo: nil,
             repeats: true
         )
-        refreshTimer?.tolerance = max(0.2, refreshPreset.fastInterval * 0.25)
+        timer.tolerance = refreshPreset.liveInterval * 0.1
+        // Common modes include menu tracking, so readings keep updating while
+        // the menu is open.
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
+    }
+
+    /// Refreshes at once when the charger is connected or disconnected.
+    private func observePowerSource() {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        guard let source = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else {
+                return
+            }
+            Unmanaged<ResourceBarApp>.fromOpaque(context).takeUnretainedValue().refreshNow()
+        }, context)?.takeRetainedValue() else {
+            return
+        }
+
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        powerSourceObserver = source
     }
 
     @objc private func setRefreshSpeed(_ sender: NSMenuItem) {
@@ -192,7 +204,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(preset.rawValue, forKey: Self.refreshPresetKey)
         updateRefreshSpeedMenu()
         restartTimer()
-        updateMetrics(forceSlowRefresh: true)
+        updateMetrics(force: true)
     }
 
     @objc private func setDisplayMode(_ sender: NSMenuItem) {
@@ -207,7 +219,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(mode.rawValue, forKey: Self.displayModeKey)
         updateDisplayModeMenu()
         updateStatusItemLength()
-        updateMetrics(forceSlowRefresh: true)
+        render()
     }
 
     @objc private func openActivityMonitor() {
