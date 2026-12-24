@@ -19,6 +19,8 @@ struct MemoryPressureSnapshot {
 }
 
 struct DiskCounters {
+    /// Identifies the drive, because totals from different drives cannot be compared.
+    let driveID: UInt64
     let readBytes: UInt64
     let writtenBytes: UInt64
     let timestamp: Date
@@ -35,6 +37,8 @@ struct ProcessorTemperatureSnapshot {
 }
 
 struct BatterySnapshot {
+    /// Nil on Macs without a battery.
+    let chargePercent: Int?
     let secondsRemaining: TimeInterval?
     let isCharging: Bool
     let isOnAC: Bool
@@ -53,9 +57,37 @@ struct FanSnapshot {
 }
 
 struct NetworkCounters {
-    let receivedBytes: UInt64
-    let sentBytes: UInt64
+    /// macOS keeps these totals in 32 bits, so they wrap every 4 GB.
+    struct Interface {
+        let receivedBytes: UInt32
+        let sentBytes: UInt32
+    }
+
+    let interfaces: [String: Interface]
     let timestamp: Date
+
+    /// Bytes moved since `earlier`. Interfaces are compared one by one, so one
+    /// that appears or comes back does not count its whole history as new traffic.
+    func bytes(since earlier: NetworkCounters) -> (received: UInt64, sent: UInt64) {
+        var received: UInt64 = 0
+        var sent: UInt64 = 0
+        for (name, current) in interfaces {
+            guard let previous = earlier.interfaces[name] else {
+                continue
+            }
+            received += Self.delta(from: previous.receivedBytes, to: current.receivedBytes)
+            sent += Self.delta(from: previous.sentBytes, to: current.sentBytes)
+        }
+        return (received, sent)
+    }
+
+    static func delta(from old: UInt32, to new: UInt32) -> UInt64 {
+        // Falling from a low total is a reset, not a wrap.
+        if new < old, old < UInt32.max / 2 {
+            return 0
+        }
+        return UInt64(new &- old)
+    }
 }
 
 struct NetworkSnapshot {
@@ -68,6 +100,9 @@ struct NetworkSnapshot {
 }
 
 final class SystemMonitor {
+    // Each mach_host_self() call takes another reference, so ask only once.
+    private let host = mach_host_self()
+
     private var previousCPU: CPUSample?
     private var previousNetwork: NetworkCounters?
     private var previousDisk: DiskCounters?
@@ -139,7 +174,7 @@ final class SystemMonitor {
         let current = readDiskCounters()
         defer { previousDisk = current }
 
-        guard let previousDisk else {
+        guard let previousDisk, previousDisk.driveID == current.driveID else {
             return DiskSnapshot(readBytesPerSecond: 0, writeBytesPerSecond: 0)
         }
 
@@ -221,6 +256,7 @@ final class SystemMonitor {
     }
 
     func batterySnapshot() -> BatterySnapshot {
+        var chargePercent: Int?
         var isCharging = false
         var isOnAC = false
         var reportedSecondsRemaining: TimeInterval?
@@ -233,6 +269,12 @@ final class SystemMonitor {
                 }
 
                 isCharging = isCharging || boolValue(description["Is Charging"])
+                if description["Type"] as? String == "InternalBattery",
+                   let capacity = intValue(description["Current Capacity"]),
+                   let maximum = intValue(description["Max Capacity"]),
+                   maximum > 0 {
+                    chargePercent = Int((Double(capacity) / Double(maximum) * 100).rounded())
+                }
                 if let state = description["Power Source State"] as? String {
                     isOnAC = isOnAC || state == "AC Power"
                 }
@@ -258,6 +300,7 @@ final class SystemMonitor {
 
         let hardware = batteryHardwareSnapshot(isOnAC: isOnAC, isCharging: isCharging)
         return BatterySnapshot(
+            chargePercent: chargePercent,
             secondsRemaining: secondsRemaining,
             isCharging: isCharging,
             isOnAC: isOnAC,
@@ -274,7 +317,7 @@ final class SystemMonitor {
 
         let result = withUnsafeMutablePointer(to: &stats) { pointer in
             pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { reboundPointer in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, reboundPointer, &count)
+                host_statistics64(host, HOST_VM_INFO64, reboundPointer, &count)
             }
         }
 
@@ -283,7 +326,7 @@ final class SystemMonitor {
         }
 
         var pageSize: vm_size_t = 0
-        host_page_size(mach_host_self(), &pageSize)
+        host_page_size(host, &pageSize)
         let bytesPerPage = UInt64(pageSize)
 
         let appBackedPages = UInt64(stats.active_count + stats.wire_count + stats.compressor_page_count)
@@ -306,16 +349,10 @@ final class SystemMonitor {
             return NetworkSnapshot(downBytesPerSecond: 0, upBytesPerSecond: 0)
         }
 
-        let receivedDelta = current.receivedBytes >= previousNetwork.receivedBytes
-            ? current.receivedBytes - previousNetwork.receivedBytes
-            : 0
-        let sentDelta = current.sentBytes >= previousNetwork.sentBytes
-            ? current.sentBytes - previousNetwork.sentBytes
-            : 0
-
+        let moved = current.bytes(since: previousNetwork)
         return NetworkSnapshot(
-            downBytesPerSecond: UInt64(Double(receivedDelta) / elapsed),
-            upBytesPerSecond: UInt64(Double(sentDelta) / elapsed)
+            downBytesPerSecond: UInt64(Double(moved.received) / elapsed),
+            upBytesPerSecond: UInt64(Double(moved.sent) / elapsed)
         )
     }
 
@@ -325,7 +362,7 @@ final class SystemMonitor {
 
         let result = withUnsafeMutablePointer(to: &load) { pointer in
             pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { reboundPointer in
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, reboundPointer, &count)
+                host_statistics(host, HOST_CPU_LOAD_INFO, reboundPointer, &count)
             }
         }
 
@@ -343,12 +380,11 @@ final class SystemMonitor {
     }
 
     private func readNetworkCounters() -> NetworkCounters {
-        var receivedBytes: UInt64 = 0
-        var sentBytes: UInt64 = 0
+        var interfaces: [String: NetworkCounters.Interface] = [:]
         var interfaceAddresses: UnsafeMutablePointer<ifaddrs>?
 
         guard getifaddrs(&interfaceAddresses) == 0, let firstAddress = interfaceAddresses else {
-            return NetworkCounters(receivedBytes: 0, sentBytes: 0, timestamp: Date())
+            return NetworkCounters(interfaces: [:], timestamp: Date())
         }
 
         defer { freeifaddrs(interfaceAddresses) }
@@ -376,18 +412,17 @@ final class SystemMonitor {
                 continue
             }
 
-            receivedBytes += UInt64(data.ifi_ibytes)
-            sentBytes += UInt64(data.ifi_obytes)
+            interfaces[name] = NetworkCounters.Interface(receivedBytes: data.ifi_ibytes, sentBytes: data.ifi_obytes)
         }
 
-        return NetworkCounters(receivedBytes: receivedBytes, sentBytes: sentBytes, timestamp: Date())
+        return NetworkCounters(interfaces: interfaces, timestamp: Date())
     }
 
     private func readDiskCounters() -> DiskCounters {
         var iterator: io_iterator_t = 0
         let result = IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &iterator)
         guard result == KERN_SUCCESS else {
-            return DiskCounters(readBytes: 0, writtenBytes: 0, timestamp: Date())
+            return DiskCounters(driveID: 0, readBytes: 0, writtenBytes: 0, timestamp: Date())
         }
 
         defer { IOObjectRelease(iterator) }
@@ -395,6 +430,7 @@ final class SystemMonitor {
         var bestReadBytes: UInt64 = 0
         var bestWrittenBytes: UInt64 = 0
         var bestTotalBytes: UInt64 = 0
+        var bestDriveID: UInt64 = 0
 
         while true {
             let service = IOIteratorNext(iterator)
@@ -418,10 +454,12 @@ final class SystemMonitor {
                 bestReadBytes = readBytes
                 bestWrittenBytes = writtenBytes
                 bestTotalBytes = totalBytes
+                bestDriveID = 0
+                IORegistryEntryGetRegistryEntryID(service, &bestDriveID)
             }
         }
 
-        return DiskCounters(readBytes: bestReadBytes, writtenBytes: bestWrittenBytes, timestamp: Date())
+        return DiskCounters(driveID: bestDriveID, readBytes: bestReadBytes, writtenBytes: bestWrittenBytes, timestamp: Date())
     }
 
     private func batteryHardwareSnapshot(isOnAC: Bool, isCharging: Bool) -> (physicalTemperature: Double?, batteryPowerWatts: Double?, adapterInputWatts: Double?, adapterWatts: Double?) {

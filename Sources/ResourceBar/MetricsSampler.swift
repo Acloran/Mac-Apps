@@ -8,6 +8,7 @@ struct MetricsSnapshot {
     var processorTemperature = ProcessorTemperatureSnapshot(celsius: nil, sensorCount: 0)
     var fan = FanSnapshot(rpms: [])
     var battery = BatterySnapshot(
+        chargePercent: nil,
         secondsRemaining: nil,
         isCharging: false,
         isOnAC: false,
@@ -23,6 +24,7 @@ struct MetricsSnapshot {
 final class MetricsSampler {
     private let queue = DispatchQueue(label: "local.resourcebar.sampler", qos: .utility)
     private let monitor = SystemMonitor()
+    private let processes = ProcessMonitor()
 
     private var snapshot = MetricsSnapshot()
     private var livePower = PowerSmoother()
@@ -47,6 +49,23 @@ final class MetricsSampler {
                 self.isSampling = false
                 completion(result)
             }
+        }
+    }
+
+    /// Measures per-app usage. The first call after `resetApps` only sets the
+    /// baseline and completes with nil.
+    func sampleApps(completion: @escaping ([AppUsage]?) -> Void) {
+        queue.async { [processes] in
+            let apps = processes.sample()
+            DispatchQueue.main.async {
+                completion(apps)
+            }
+        }
+    }
+
+    func resetApps() {
+        queue.async { [processes] in
+            processes.reset()
         }
     }
 

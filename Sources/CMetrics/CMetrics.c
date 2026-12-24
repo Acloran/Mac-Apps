@@ -107,30 +107,55 @@ static kern_return_t ResourceBarSMCCall(SMCKeyData *input, SMCKeyData *output) {
     );
 }
 
+// A key's size and type never change, so they are looked up once. This halves
+// the cost of each later read. Not thread-safe, like the connection above.
+static int ResourceBarSMCKeyInfo(uint32_t key, SMCKeyDataKeyInfo *keyInfo) {
+    enum { slotCount = 512 };
+    static struct {
+        uint32_t key;
+        SMCKeyDataKeyInfo keyInfo;
+    } cache[slotCount];
+
+    uint32_t slot = (key * 2654435761u) >> 23;
+    if (cache[slot].key == key) {
+        *keyInfo = cache[slot].keyInfo;
+        return 1;
+    }
+
+    SMCKeyData input = {0};
+    SMCKeyData info = {0};
+    input.key = key;
+    input.data8 = 9;
+    if (ResourceBarSMCCall(&input, &info) != KERN_SUCCESS || info.result != 0) {
+        return 0;
+    }
+
+    cache[slot].key = key;
+    cache[slot].keyInfo = info.keyInfo;
+    *keyInfo = info.keyInfo;
+    return 1;
+}
+
 static int ResourceBarReadSMCKey(const char *key, SMCKeyData *output) {
     if (!ResourceBarOpenSMC()) {
         return 0;
     }
 
-    SMCKeyData input = {0};
-    SMCKeyData info = {0};
-    input.key = ResourceBarSMCKey(key);
-    input.data8 = 9;
-
-    if (ResourceBarSMCCall(&input, &info) != KERN_SUCCESS || info.result != 0) {
+    SMCKeyDataKeyInfo keyInfo = {0};
+    if (!ResourceBarSMCKeyInfo(ResourceBarSMCKey(key), &keyInfo)) {
         return 0;
     }
 
-    input = (SMCKeyData){0};
+    SMCKeyData input = {0};
     input.key = ResourceBarSMCKey(key);
-    input.keyInfo.dataSize = info.keyInfo.dataSize;
+    input.keyInfo.dataSize = keyInfo.dataSize;
     input.data8 = 5;
 
     if (ResourceBarSMCCall(&input, output) != KERN_SUCCESS || output->result != 0) {
         return 0;
     }
 
-    output->keyInfo = info.keyInfo;
+    output->keyInfo = keyInfo;
     return 1;
 }
 
