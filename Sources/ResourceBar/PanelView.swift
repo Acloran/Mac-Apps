@@ -41,10 +41,10 @@ struct PanelView: View {
             title: "CPU",
             symbol: "cpu",
             points: model.points,
-            series: [ChartSeries(name: "CPU", color: ChartColor.first, value: \.cpu) { MetricFormatter.percent($0) }],
+            series: [ChartSeries(name: "CPU", value: \.cpu, level: MetricLevel.cpu) { MetricFormatter.percent($0) }],
             range: { _ in 0...1 },
             caption: "\(ProcessInfo.processInfo.activeProcessorCount) cores",
-            warning: model.snapshot.cpuUsage >= 0.9 ? "Very busy" : nil
+            warning: PanelText.warning(MetricLevel.cpu(model.snapshot.cpuUsage), "Busy", "Very busy")
         )
     }
 
@@ -54,10 +54,10 @@ struct PanelView: View {
             title: "Memory pressure",
             symbol: "memorychip",
             points: model.points,
-            series: [ChartSeries(name: "Memory pressure", color: ChartColor.first, value: \.memory) { MetricFormatter.percent($0) }],
+            series: [ChartSeries(name: "Memory pressure", value: \.memory, level: MetricLevel.memory) { MetricFormatter.percent($0) }],
             range: { _ in 0...1 },
             caption: "\(100 - memory.pressurePercent)% available",
-            warning: memory.pressurePercent >= 90 ? "Very high" : nil
+            warning: PanelText.warning(MetricLevel.memory(memory.pressure), "High", "Very high")
         )
     }
 
@@ -68,7 +68,7 @@ struct PanelView: View {
             title: "Battery \(battery.chargePercent.map { "\($0)%" } ?? "")",
             symbol: battery.isOnAC ? "battery.100.bolt" : "battery.75",
             points: model.points,
-            series: [ChartSeries(name: "Battery power", color: ChartColor.first, value: \.drainWatts) {
+            series: [ChartSeries(name: "Battery power", value: \.drainWatts) {
                 MetricFormatter.watts(abs($0)) + ($0 < -0.25 ? " in" : $0 > 0.25 ? " out" : "")
             }],
             range: { values in min(0, values.min() ?? 0)...max(10, values.max() ?? 0) },
@@ -80,18 +80,16 @@ struct PanelView: View {
     private var temperatureCard: some View {
         let thermalState = ProcessInfo.processInfo.thermalState
         let celsius = model.snapshot.processorTemperature.celsius
-        var warning: String?
+        var warning = celsius.flatMap { PanelText.warning(MetricLevel.temperature($0), "Hot", "Very hot") }
         if thermalState == .serious || thermalState == .critical {
             warning = "Slowed by heat"
-        } else if let celsius, celsius >= 95 {
-            warning = "Very hot"
         }
 
         return MetricCard(
             title: "CPU temperature",
             symbol: "thermometer.medium",
             points: model.points,
-            series: [ChartSeries(name: "CPU temperature", color: ChartColor.first, value: \.temperature) { PanelText.temperature($0) }],
+            series: [ChartSeries(name: "CPU temperature", value: \.temperature, level: MetricLevel.temperature) { PanelText.temperature($0) }],
             range: { _ in 20...110 },
             caption: PanelText.cooling(battery: model.snapshot.battery, fan: model.snapshot.fan),
             warning: warning
@@ -104,8 +102,8 @@ struct PanelView: View {
             symbol: "network",
             points: model.points,
             series: [
-                ChartSeries(name: "Down", color: ChartColor.first, value: \.download, format: PanelText.rate),
-                ChartSeries(name: "Up", color: ChartColor.second, value: \.upload, format: PanelText.rate)
+                ChartSeries(name: "Down", color: MetricColor.download, value: \.download, format: PanelText.rate),
+                ChartSeries(name: "Up", color: MetricColor.upload, value: \.upload, format: PanelText.rate)
             ],
             range: { values in 0...max(102_400, values.max() ?? 0) }
         )
@@ -117,8 +115,8 @@ struct PanelView: View {
             symbol: "internaldrive",
             points: model.points,
             series: [
-                ChartSeries(name: "Read", color: ChartColor.first, value: \.diskRead, format: PanelText.rate),
-                ChartSeries(name: "Write", color: ChartColor.second, value: \.diskWrite, format: PanelText.rate)
+                ChartSeries(name: "Read", color: MetricColor.diskRead, value: \.diskRead, format: PanelText.rate),
+                ChartSeries(name: "Write", color: MetricColor.diskWrite, value: \.diskWrite, format: PanelText.rate)
             ],
             range: { values in 0...max(1_048_576, values.max() ?? 0) }
         )
@@ -169,13 +167,26 @@ struct ChartSeries {
     let name: String
     let color: Color
     let value: (HistoryPoint) -> Double?
+    let level: (Double) -> MetricLevel
     let format: (Double) -> String
 
-    init(name: String, color: Color, value: @escaping (HistoryPoint) -> Double?, format: @escaping (Double) -> String) {
+    /// Readings without a color of their own in the menu bar are drawn in gray.
+    init(
+        name: String,
+        color: NSColor = .systemGray,
+        value: @escaping (HistoryPoint) -> Double?,
+        level: @escaping (Double) -> MetricLevel = { _ in .normal },
+        format: @escaping (Double) -> String
+    ) {
         self.name = name
-        self.color = color
+        self.color = Color(nsColor: color)
         self.value = value
+        self.level = level
         self.format = format
+    }
+
+    func textColor(at point: HistoryPoint?) -> Color {
+        point.flatMap(value).flatMap { level($0).color }.map { Color(nsColor: $0) } ?? .primary
     }
 }
 
@@ -235,11 +246,13 @@ private struct MetricCard: View {
                 Text(text(series[0], at: point))
                     .font(.system(size: 19, weight: .semibold))
                     .monospacedDigit()
+                    .foregroundStyle(series[0].textColor(at: point))
                 if let hovered {
                     Text(age(of: hovered)).font(.caption).foregroundStyle(.secondary)
                 } else if let warning {
                     HStack(spacing: 3) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(warningColor(at: point))
                         Text(warning)
                     }
                     .font(.caption)
@@ -251,9 +264,13 @@ private struct MetricCard: View {
             .minimumScaleFactor(0.8)
         } else {
             VStack(spacing: 3) {
-                ForEach(series, id: \.name) { item in
+                ForEach(Array(series.enumerated()), id: \.element.name) { index, item in
                     HStack(spacing: 5) {
-                        Circle().fill(item.color).frame(width: 7, height: 7)
+                        // Matches the graph: the first series is filled, the
+                        // second is only a line, so color is not the only cue.
+                        RoundedRectangle(cornerRadius: index == 0 ? 2 : 1)
+                            .fill(item.color)
+                            .frame(width: 8, height: index == 0 ? 8 : 2)
                         Text(item.name).foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         Text(text(item, at: point)).fontWeight(.medium).monospacedDigit()
@@ -262,6 +279,11 @@ private struct MetricCard: View {
                 }
             }
         }
+    }
+
+    private func warningColor(at point: HistoryPoint?) -> Color {
+        let color = series[0].textColor(at: point)
+        return color == .primary ? Color(nsColor: .systemOrange) : color
     }
 
     private func text(_ series: ChartSeries, at point: HistoryPoint?) -> String {
@@ -322,7 +344,7 @@ private struct HistoryChart: View {
         axis.addLine(to: CGPoint(x: size.width, y: baselineY))
         context.stroke(axis, with: .color(.primary.opacity(0.15)), lineWidth: 1)
 
-        for item in series {
+        for (index, item) in series.enumerated() {
             let positions = points.compactMap { point in item.value(point).map { position(point, $0) } }
             guard let first = positions.first, let last = positions.last else {
                 continue
@@ -330,12 +352,12 @@ private struct HistoryChart: View {
 
             var line = Path()
             line.addLines(positions)
-            if series.count == 1 {
+            if index == 0 {
                 var area = line
                 area.addLine(to: CGPoint(x: last.x, y: baselineY))
                 area.addLine(to: CGPoint(x: first.x, y: baselineY))
                 area.closeSubpath()
-                context.fill(area, with: .color(item.color.opacity(0.15)))
+                context.fill(area, with: .color(item.color.opacity(0.2)))
             }
             context.stroke(line, with: .color(item.color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         }
@@ -435,26 +457,20 @@ private enum AppIcons {
     }
 }
 
-// MARK: - Colors and text
-
-private enum ChartColor {
-    static let first = adaptive(light: 0x257DE0, dark: 0x338CED)
-    static let second = adaptive(light: 0xF47230, dark: 0xE76624)
-
-    private static func adaptive(light: Int, dark: Int) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(
-                srgbRed: CGFloat(hex >> 16 & 0xFF) / 255,
-                green: CGFloat(hex >> 8 & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255,
-                alpha: 1
-            )
-        })
-    }
-}
+// MARK: - Text
 
 enum PanelText {
+    static func warning(_ level: MetricLevel, _ warning: String, _ critical: String) -> String? {
+        switch level {
+        case .normal:
+            return nil
+        case .warning:
+            return warning
+        case .critical:
+            return critical
+        }
+    }
+
     static func rate(_ bytesPerSecond: Double) -> String {
         MetricFormatter.rate(UInt64(max(0, bytesPerSecond)))
     }

@@ -82,14 +82,14 @@ enum StatusStripRenderer {
 
     private static func fullItems(_ snapshot: MetricsSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) -> [Strip.Item] {
         reducedItems(snapshot, font: font, labelFont: labelFont, textColor: textColor, secondaryColor: secondaryColor) + [
-            Strip.Item(text: "D", x: 106, y: 13, font: labelFont, color: .systemBlue),
+            Strip.Item(text: "D", x: 106, y: 13, font: labelFont, color: MetricColor.download),
             Strip.Item(text: MetricFormatter.compactMegabytesPerSecond(snapshot.network.downBytesPerSecond), x: 118, y: 12, font: font, color: textColor),
-            Strip.Item(text: "U", x: 106, y: 2, font: labelFont, color: .systemRed),
+            Strip.Item(text: "U", x: 106, y: 2, font: labelFont, color: MetricColor.upload),
             Strip.Item(text: MetricFormatter.compactMegabytesPerSecond(snapshot.network.upBytesPerSecond), x: 118, y: 1, font: font, color: textColor),
 
-            Strip.Item(text: "R", x: 164, y: 13, font: labelFont, color: .systemGreen),
+            Strip.Item(text: "R", x: 164, y: 13, font: labelFont, color: MetricColor.diskRead),
             Strip.Item(text: MetricFormatter.compactMegabytesPerSecond(snapshot.disk.readBytesPerSecond), x: 176, y: 12, font: font, color: textColor),
-            Strip.Item(text: "W", x: 164, y: 2, font: labelFont, color: .systemOrange),
+            Strip.Item(text: "W", x: 164, y: 2, font: labelFont, color: MetricColor.diskWrite),
             Strip.Item(text: MetricFormatter.compactMegabytesPerSecond(snapshot.disk.writeBytesPerSecond), x: 176, y: 1, font: font, color: textColor)
         ]
     }
@@ -97,11 +97,11 @@ enum StatusStripRenderer {
     private static func reducedItems(_ snapshot: MetricsSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) -> [Strip.Item] {
         [
             Strip.Item(text: "CPU", x: 0, y: 13, font: labelFont, color: secondaryColor),
-            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.cpuUsage), x: 21, y: 12, font: font, color: percentColor(snapshot.cpuUsage, warning: 0.75, critical: 0.9, fallback: textColor)),
-            Strip.Item(text: MetricFormatter.temperature(snapshot.processorTemperature.celsius), x: 21, y: 1, font: font, color: processorTemperatureColor(snapshot.processorTemperature.celsius, fallback: textColor)),
+            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.cpuUsage), x: 21, y: 12, font: font, color: MetricLevel.cpu(snapshot.cpuUsage).color ?? textColor),
+            Strip.Item(text: MetricFormatter.temperature(snapshot.processorTemperature.celsius), x: 21, y: 1, font: font, color: snapshot.processorTemperature.celsius.flatMap { MetricLevel.temperature($0).color } ?? textColor),
 
             Strip.Item(text: "MP", x: 47, y: 13, font: labelFont, color: secondaryColor),
-            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.memory.pressurePercent), x: 72, y: 12, font: font, color: percentColor(snapshot.memory.pressure, warning: 0.7, critical: 0.9, fallback: textColor)),
+            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.memory.pressurePercent), x: 72, y: 12, font: font, color: MetricLevel.memory(snapshot.memory.pressure).color ?? textColor),
 
             Strip.Item(text: "BAT", x: 47, y: 2, font: labelFont, color: secondaryColor),
             Strip.Item(text: batteryTime(snapshot.battery), x: 72, y: 1, font: font, color: textColor)
@@ -111,10 +111,10 @@ enum StatusStripRenderer {
     private static func tinyItems(_ snapshot: MetricsSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) -> [Strip.Item] {
         [
             Strip.Item(text: "CPU", x: 0, y: 13, font: labelFont, color: secondaryColor),
-            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.cpuUsage), x: 24, y: 12, font: font, color: percentColor(snapshot.cpuUsage, warning: 0.75, critical: 0.9, fallback: textColor)),
+            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.cpuUsage), x: 24, y: 12, font: font, color: MetricLevel.cpu(snapshot.cpuUsage).color ?? textColor),
 
             Strip.Item(text: "MP", x: 0, y: 2, font: labelFont, color: secondaryColor),
-            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.memory.pressurePercent), x: 24, y: 1, font: font, color: percentColor(snapshot.memory.pressure, warning: 0.7, critical: 0.9, fallback: textColor))
+            Strip.Item(text: MetricFormatter.fixedPercent(snapshot.memory.pressurePercent), x: 24, y: 1, font: font, color: MetricLevel.memory(snapshot.memory.pressure).color ?? textColor)
         ]
     }
 
@@ -132,33 +132,5 @@ enum StatusStripRenderer {
         }
 
         return MetricFormatter.compactMinutes(battery.secondsRemaining)
-    }
-
-    private static func percentColor(_ ratio: Double, warning: Double, critical: Double, fallback: NSColor) -> NSColor {
-        if ratio >= critical {
-            return .systemRed
-        }
-
-        if ratio >= warning {
-            return .systemOrange
-        }
-
-        return fallback
-    }
-
-    private static func processorTemperatureColor(_ celsius: Double?, fallback: NSColor) -> NSColor {
-        guard let celsius else {
-            return fallback
-        }
-
-        if celsius >= 95 {
-            return .systemRed
-        }
-
-        if celsius >= 80 {
-            return .systemOrange
-        }
-
-        return fallback
     }
 }
