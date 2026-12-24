@@ -58,7 +58,7 @@ enum RefreshPreset: String, CaseIterable {
     }
 }
 
-final class ResourceBarApp: NSObject, NSApplicationDelegate {
+final class ResourceBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let refreshPresetKey = "refreshPreset"
     private static let displayModeKey = "displayMode"
 
@@ -78,6 +78,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
     private let diskReadMenuItem = NSMenuItem(title: "SSD Read: --", action: nil, keyEquivalent: "")
     private let diskWriteMenuItem = NSMenuItem(title: "SSD Write: --", action: nil, keyEquivalent: "")
     private let fanMenuItem = NSMenuItem(title: "Fan: --", action: nil, keyEquivalent: "")
+    private let loginMenuItem = NSMenuItem(title: "Open at Login", action: #selector(toggleOpenAtLogin), keyEquivalent: "")
     private let displayModeMenu = NSMenu()
     private let refreshSpeedMenu = NSMenu()
 
@@ -300,6 +301,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
         let refreshSpeedItem = NSMenuItem(title: "Refresh Speed", action: nil, keyEquivalent: "")
         refreshSpeedItem.submenu = refreshSpeedMenu
         menu.addItem(refreshSpeedItem)
+        menu.addItem(loginMenuItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Refresh Now", action: #selector(refreshNow), keyEquivalent: "r"))
         menu.addItem(NSMenuItem(title: "Open Activity Monitor", action: #selector(openActivityMonitor), keyEquivalent: "a"))
@@ -307,8 +309,23 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Quit ResourceBar", action: #selector(quit), keyEquivalent: "q"))
 
         menu.items.forEach { $0.target = self }
+        menu.delegate = self
 
         return menu
+    }
+
+    // The setting can also change in System Settings, so read it on every open.
+    func menuWillOpen(_ menu: NSMenu) {
+        loginMenuItem.state = LoginItem.isEnabled ? .on : .off
+    }
+
+    @objc private func toggleOpenAtLogin() {
+        do {
+            try LoginItem.setEnabled(!LoginItem.isEnabled)
+        } catch {
+            NSApp.activate(ignoringOtherApps: true)
+            NSAlert(error: error).runModal()
+        }
     }
 
     private func updateStatusItemLength() {
@@ -430,8 +447,7 @@ final class ResourceBarApp: NSObject, NSApplicationDelegate {
     private func temperatureDetail(_ processor: ProcessorTemperatureSnapshot, battery: BatterySnapshot) -> String {
         let processorTemperature = MetricFormatter.temperature(processor.celsius)
         let batteryTemperature = MetricFormatter.temperature(battery.temperatureCelsius)
-        let virtualTemperature = MetricFormatter.temperature(battery.virtualTemperatureCelsius)
-        return "Temperature: CPU \(processorTemperature), battery \(batteryTemperature), virtual \(virtualTemperature), thermal \(thermalStateDescription(ProcessInfo.processInfo.thermalState))"
+        return "Temperature: CPU \(processorTemperature), battery \(batteryTemperature), thermal \(thermalStateDescription(ProcessInfo.processInfo.thermalState))"
     }
 
     private func fanDetail(_ fan: FanSnapshot) -> String {

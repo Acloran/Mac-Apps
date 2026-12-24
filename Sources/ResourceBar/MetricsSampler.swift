@@ -12,7 +12,6 @@ struct MetricsSnapshot {
         isCharging: false,
         isOnAC: false,
         temperatureCelsius: nil,
-        virtualTemperatureCelsius: nil,
         batteryPowerWatts: nil,
         adapterInputWatts: nil,
         adapterWatts: nil

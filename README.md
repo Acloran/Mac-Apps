@@ -93,7 +93,7 @@ MP   43%
 
 CPU temperature text uses Mac-oriented thresholds: normal below 80C, orange from 80C, and red from 95C.
 
-Click the menu bar item to see detailed readings, choose a display mode, and choose a refresh speed:
+Click the menu bar item to see detailed readings, turn on `Open at Login`, choose a display mode, and choose a refresh speed:
 
 | Speed | CPU, network, SSD | Battery power, memory, temperature, fans | Battery time, adapter |
 | --- | --- | --- | --- |
@@ -108,7 +108,7 @@ Click the menu bar item to see detailed readings, choose a display mode, and cho
 - Metrics are read on a background queue, so slow sensors do not block the menu bar.
 - Timer tolerance is enabled so macOS can coalesce wakeups.
 - Metrics use native Mach, BSD, and IOKit calls. The app does not shell out to `powermetrics`, `pmset`, `memory_pressure`, or `ioreg` during normal operation.
-- The menu bar temperature is read from SMC processor sensors when available. The click menu also shows battery temperature, battery virtual temperature, and system thermal state.
+- The menu bar temperature is read from SMC processor sensors when available. The click menu also shows battery temperature and system thermal state.
 - The click menu shows signed battery power: watts into the battery while charging or watts out of the battery when the Mac is supplementing a weak adapter.
 - The click menu also shows adapter capacity from power telemetry, plus the connected adapter's negotiated maximum wattage. This is an available input/limit reading, not a wall-meter measurement of the Mac's current consumption.
 - When the Mac is plugged in but net battery power is flowing out, the menu bar battery slot shows `OUT` instead of `CHG`.
