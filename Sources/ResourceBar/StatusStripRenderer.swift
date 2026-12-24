@@ -17,15 +17,6 @@ enum DisplayMode: String, CaseIterable {
     }
 }
 
-struct StatusStripSnapshot {
-    let cpuUsage: Double
-    let processorTemperature: ProcessorTemperatureSnapshot
-    let memoryPressure: MemoryPressureSnapshot
-    let battery: BatterySnapshot
-    let disk: DiskSnapshot
-    let network: NetworkSnapshot
-}
-
 enum StatusStripRenderer {
     static let height: CGFloat = 24
 
@@ -40,7 +31,7 @@ enum StatusStripRenderer {
         }
     }
 
-    static func image(for snapshot: StatusStripSnapshot, mode: DisplayMode, appearance: NSAppearance) -> NSImage {
+    static func image(for snapshot: MetricsSnapshot, mode: DisplayMode, appearance: NSAppearance) -> NSImage {
         let size = NSSize(width: width(for: mode), height: height)
         let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let textColor = dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.84)
@@ -68,7 +59,7 @@ enum StatusStripRenderer {
         return image
     }
 
-    private static func drawFull(_ snapshot: StatusStripSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) {
+    private static func drawFull(_ snapshot: MetricsSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) {
         drawReduced(snapshot, font: font, labelFont: labelFont, textColor: textColor, secondaryColor: secondaryColor)
 
         draw("D", x: 106, y: 13, font: labelFont, color: .systemBlue)
@@ -82,24 +73,24 @@ enum StatusStripRenderer {
         draw(MetricFormatter.compactMegabytesPerSecond(snapshot.disk.writeBytesPerSecond), x: 176, y: 1, font: font, color: textColor)
     }
 
-    private static func drawReduced(_ snapshot: StatusStripSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) {
+    private static func drawReduced(_ snapshot: MetricsSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) {
         draw("CPU", x: 0, y: 13, font: labelFont, color: secondaryColor)
         draw(MetricFormatter.fixedPercent(snapshot.cpuUsage), x: 21, y: 12, font: font, color: percentColor(snapshot.cpuUsage, warning: 0.75, critical: 0.9, fallback: textColor))
         draw(MetricFormatter.temperature(snapshot.processorTemperature.celsius), x: 21, y: 1, font: font, color: processorTemperatureColor(snapshot.processorTemperature.celsius, fallback: textColor))
 
         draw("MP", x: 47, y: 13, font: labelFont, color: secondaryColor)
-        draw(MetricFormatter.fixedPercent(snapshot.memoryPressure.pressurePercent), x: 72, y: 12, font: font, color: percentColor(snapshot.memoryPressure.pressure, warning: 0.7, critical: 0.9, fallback: textColor))
+        draw(MetricFormatter.fixedPercent(snapshot.memory.pressurePercent), x: 72, y: 12, font: font, color: percentColor(snapshot.memory.pressure, warning: 0.7, critical: 0.9, fallback: textColor))
 
         draw("BAT", x: 47, y: 2, font: labelFont, color: secondaryColor)
         draw(batteryTime(snapshot.battery), x: 72, y: 1, font: font, color: textColor)
     }
 
-    private static func drawTiny(_ snapshot: StatusStripSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) {
+    private static func drawTiny(_ snapshot: MetricsSnapshot, font: NSFont, labelFont: NSFont, textColor: NSColor, secondaryColor: NSColor) {
         draw("CPU", x: 0, y: 13, font: labelFont, color: secondaryColor)
         draw(MetricFormatter.fixedPercent(snapshot.cpuUsage), x: 24, y: 12, font: font, color: percentColor(snapshot.cpuUsage, warning: 0.75, critical: 0.9, fallback: textColor))
 
         draw("MP", x: 0, y: 2, font: labelFont, color: secondaryColor)
-        draw(MetricFormatter.fixedPercent(snapshot.memoryPressure.pressurePercent), x: 24, y: 1, font: font, color: percentColor(snapshot.memoryPressure.pressure, warning: 0.7, critical: 0.9, fallback: textColor))
+        draw(MetricFormatter.fixedPercent(snapshot.memory.pressurePercent), x: 24, y: 1, font: font, color: percentColor(snapshot.memory.pressure, warning: 0.7, critical: 0.9, fallback: textColor))
     }
 
     private static func draw(_ text: String, x: CGFloat, y: CGFloat, font: NSFont, color: NSColor) {

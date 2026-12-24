@@ -6,6 +6,8 @@
 int32_t ResourceBarMemoryFreeLevel(void);
 int32_t ResourceBarFanCount(void);
 double ResourceBarFanRPM(int32_t fanIndex);
+// Signed battery power, positive while charging. Returns 1 on success.
+int32_t ResourceBarSMCBatteryPower(double *watts);
 double ResourceBarSMCTemperature(const char *smcKey);
 // Writes up to maxKeys four-character SMC keys (no terminators) into keys,
 // for every temperature key that starts with one of the two-character

@@ -231,6 +231,37 @@ int32_t ResourceBarSMCTemperatureKeys(const char *prefixes, char *keys, int32_t 
     return found;
 }
 
+// B0AC is signed milliamps and B0AV unsigned millivolts. Unlike most SMC
+// integers, Apple silicon stores these little-endian, so other Macs are left to
+// the caller's fallback.
+int32_t ResourceBarSMCBatteryPower(double *watts) {
+#if defined(__arm64__)
+    SMCKeyData current = {0};
+    SMCKeyData voltage = {0};
+    if (watts == 0
+        || !ResourceBarReadSMCKey("B0AC", &current)
+        || !ResourceBarReadSMCKey("B0AV", &voltage)
+        || current.keyInfo.dataType != ResourceBarSMCKey("si16")
+        || voltage.keyInfo.dataType != ResourceBarSMCKey("ui16")) {
+        return 0;
+    }
+
+    int16_t milliamps = 0;
+    uint16_t millivolts = 0;
+    __builtin_memcpy(&milliamps, current.bytes, sizeof(milliamps));
+    __builtin_memcpy(&millivolts, voltage.bytes, sizeof(millivolts));
+    if (millivolts == 0) {
+        return 0;
+    }
+
+    *watts = (double)milliamps * millivolts / 1000000.0;
+    return 1;
+#else
+    (void)watts;
+    return 0;
+#endif
+}
+
 int32_t ResourceBarFanCount(void) {
     SMCKeyData value = {0};
     if (!ResourceBarReadSMCKey("FNum", &value)) {

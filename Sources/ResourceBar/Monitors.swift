@@ -39,8 +39,7 @@ struct BatterySnapshot {
     let isCharging: Bool
     let isOnAC: Bool
     let temperatureCelsius: Double?
-    let virtualTemperatureCelsius: Double?
-    let batteryPowerWatts: Double?
+    var batteryPowerWatts: Double?
     let adapterInputWatts: Double?
     let adapterWatts: Double?
 }
@@ -101,7 +100,7 @@ final class SystemMonitor {
     // of a live reading. A key counts as live once its value has changed.
     private var firstTemperatureReadings: [String: Double] = [:]
     private var liveTemperatureKeys: Set<String> = []
-    private var temperatureSampleCount = 0
+    private var temperatureWarmUpEnd: TimeInterval?
 
     func cpuUsage() -> Double {
         guard let current = readCPUSample() else {
@@ -196,15 +195,29 @@ final class SystemMonitor {
         }
 
         // After a warm-up, stop polling keys that never changed, to keep each
-        // refresh cheap.
-        temperatureSampleCount += 1
-        if temperatureSampleCount == 20, !liveTemperatureKeys.isEmpty {
-            processorTemperatureKeys = processorTemperatureKeys.filter { liveTemperatureKeys.contains($0) }
+        // refresh cheap. The warm-up is timed, so idle cores get the same chance
+        // to report a change at every refresh speed.
+        let now = ProcessInfo.processInfo.systemUptime
+        if let end = temperatureWarmUpEnd {
+            if now >= end, !liveTemperatureKeys.isEmpty {
+                processorTemperatureKeys = processorTemperatureKeys.filter { liveTemperatureKeys.contains($0) }
+                temperatureWarmUpEnd = .infinity
+            }
+        } else {
+            temperatureWarmUpEnd = now + 120
         }
 
         let liveReadings = readings.filter { liveTemperatureKeys.contains($0.key) }
         let temperatures = liveReadings.isEmpty ? Array(readings.values) : Array(liveReadings.values)
         return ProcessorTemperatureSnapshot(celsius: temperatures.max(), sensorCount: temperatures.count)
+    }
+
+    /// Battery power from the SMC, which updates about once a second. The battery
+    /// driver's own values only change about once a minute. Positive is into the
+    /// battery, negative is out of it.
+    func liveBatteryPowerWatts() -> Double? {
+        var watts = 0.0
+        return ResourceBarSMCBatteryPower(&watts) == 1 ? watts : nil
     }
 
     func batterySnapshot() -> BatterySnapshot {
@@ -249,7 +262,6 @@ final class SystemMonitor {
             isCharging: isCharging,
             isOnAC: isOnAC,
             temperatureCelsius: hardware.physicalTemperature,
-            virtualTemperatureCelsius: hardware.virtualTemperature,
             batteryPowerWatts: hardware.batteryPowerWatts,
             adapterInputWatts: hardware.adapterInputWatts,
             adapterWatts: hardware.adapterWatts
@@ -412,21 +424,29 @@ final class SystemMonitor {
         return DiskCounters(readBytes: bestReadBytes, writtenBytes: bestWrittenBytes, timestamp: Date())
     }
 
-    private func batteryHardwareSnapshot(isOnAC: Bool, isCharging: Bool) -> (physicalTemperature: Double?, virtualTemperature: Double?, batteryPowerWatts: Double?, adapterInputWatts: Double?, adapterWatts: Double?) {
+    private func batteryHardwareSnapshot(isOnAC: Bool, isCharging: Bool) -> (physicalTemperature: Double?, batteryPowerWatts: Double?, adapterInputWatts: Double?, adapterWatts: Double?) {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != 0 else {
-            return (nil, nil, nil, nil, nil)
+            return (batteryTemperatureFromSMC(), nil, nil, nil)
         }
 
         defer { IOObjectRelease(service) }
 
         return (
-            physicalTemperature: batteryTemperature(service: service, key: "Temperature"),
-            virtualTemperature: batteryVirtualTemperature(service: service),
+            physicalTemperature: batteryTemperatureFromSMC() ?? batteryTemperature(service: service, key: "Temperature"),
             batteryPowerWatts: batteryPowerWatts(service: service, isOnAC: isOnAC, isCharging: isCharging),
             adapterInputWatts: adapterInputWatts(service: service),
             adapterWatts: adapterWatts(service: service)
         )
+    }
+
+    /// The warmest battery sensor. Newer macOS versions no longer publish the
+    /// battery driver's own temperature where `batteryTemperature` looks.
+    private func batteryTemperatureFromSMC() -> Double? {
+        ["TB0T", "TB1T", "TB2T"]
+            .map { key in key.withCString { ResourceBarSMCTemperature($0) } }
+            .filter { $0 > 0 && $0 < 100 }
+            .max()
     }
 
     private func batteryTemperature(service: io_object_t, key: String) -> Double? {
@@ -435,19 +455,6 @@ final class SystemMonitor {
         }
 
         return number.doubleValue / 10 - 273.15
-    }
-
-    private func batteryVirtualTemperature(service: io_object_t) -> Double? {
-        guard let number = registryProperty(service: service, key: "VirtualTemperature") as? NSNumber else {
-            return nil
-        }
-
-        let celsius = number.doubleValue / 100
-        guard celsius > -40, celsius < 125 else {
-            return nil
-        }
-
-        return celsius
     }
 
     private func batteryPowerWatts(service: io_object_t, isOnAC: Bool, isCharging: Bool) -> Double? {
